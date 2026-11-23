@@ -1,8 +1,9 @@
-// 服务端数据层：JSON 文件持久化，小程序用户端与管理端 H5 共用同一数据库。
-// 所有函数返回 { data, error }，不抛异常。
+// 服务端数据层：MySQL 持久化（未配置时降级为 JSON 文件），小程序用户端与管理端 H5 共用同一数据库。
+// 所有函数返回 Promise<{ data, error }>，不抛异常；业务逻辑与原 JSON 版本保持一致。
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const db = require('./db');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
@@ -63,7 +64,7 @@ function normalizeImageField(image, prefix) {
 }
 
 // 历史数据迁移：库里已存的 base64 图片一次性转成文件（启动时执行，有变更才落盘）
-function migrateDataUrlImages(db) {
+async function migrateDataUrlImages(state) {
   let changed = false;
   const fix = (obj, key, prefix) => {
     if (obj && typeof obj[key] === 'string' && obj[key].startsWith('data:image/')) {
@@ -74,12 +75,12 @@ function migrateDataUrlImages(db) {
       }
     }
   };
-  (db.banners || []).forEach((b) => fix(b, 'image', 'banner'));
-  (db.pastEvents || []).forEach((p) => fix(p, 'image', 'past'));
-  (db.users || []).forEach((u) => fix(u, 'avatar', 'avatar'));
+  (state.banners || []).forEach((b) => fix(b, 'image', 'banner'));
+  (state.pastEvents || []).forEach((p) => fix(p, 'image', 'past'));
+  (state.users || []).forEach((u) => fix(u, 'avatar', 'avatar'));
   if (changed) {
     console.log('[migrate] 已把 base64 图片迁移为文件，输出目录: server/uploads/');
-    saveDb(db);
+    await saveDb(state);
   }
 }
 
@@ -129,14 +130,14 @@ const DEFAULT_NOTICE = {
   ],
 };
 
-function ensureNotice(db) {
-  if (!db.notice || typeof db.notice !== 'object') {
-    db.notice = JSON.parse(JSON.stringify(DEFAULT_NOTICE));
+function ensureNotice(state) {
+  if (!state.notice || typeof state.notice !== 'object') {
+    state.notice = JSON.parse(JSON.stringify(DEFAULT_NOTICE));
   }
-  if (typeof db.notice.intro !== 'string') db.notice.intro = DEFAULT_NOTICE.intro;
-  if (!Array.isArray(db.notice.questions)) db.notice.questions = [];
+  if (typeof state.notice.intro !== 'string') state.notice.intro = DEFAULT_NOTICE.intro;
+  if (!Array.isArray(state.notice.questions)) state.notice.questions = [];
   // 兼容旧问卷结构（options + answer 下标）：归一为 { id, title, answer } 问答样式
-  db.notice.questions = db.notice.questions
+  state.notice.questions = state.notice.questions
     .map((q) => {
       if (!q || typeof q !== 'object') return null;
       const title = typeof q.title === 'string' ? q.title : '';
@@ -148,7 +149,7 @@ function ensureNotice(db) {
       return { id: q.id || genId('nq'), title, answer };
     })
     .filter(Boolean);
-  return db;
+  return state;
 }
 
 // ---------- 初始化与演示数据 ----------
@@ -236,61 +237,92 @@ function buildSeedDb() {
 
 let dbCache = null;
 
-function normalize(db) {
-  if (!db || typeof db !== 'object') return null;
-  if (!db.meta || typeof db.meta !== 'object') return null;
-  if (!Array.isArray(db.users)) db.users = [];
-  if (!Array.isArray(db.banners)) db.banners = [];
-  if (!Array.isArray(db.pastEvents)) db.pastEvents = [];
-  if (!Array.isArray(db.bookings)) db.bookings = [];
-  if (!Array.isArray(db.addresses)) db.addresses = [];
-  db.banners.forEach(ensureBannerShape);
-  ensureNotice(db);
-  return db;
+function normalize(state) {
+  if (!state || typeof state !== 'object') return null;
+  if (!state.meta || typeof state.meta !== 'object') return null;
+  if (!Array.isArray(state.users)) state.users = [];
+  if (!Array.isArray(state.banners)) state.banners = [];
+  if (!Array.isArray(state.pastEvents)) state.pastEvents = [];
+  if (!Array.isArray(state.bookings)) state.bookings = [];
+  if (!Array.isArray(state.addresses)) state.addresses = [];
+  state.banners.forEach(ensureBannerShape);
+  ensureNotice(state);
+  return state;
 }
 
-function loadDb() {
+async function loadDb() {
   if (dbCache) return dbCache;
+
+  if (db.enabled) {
+    try {
+      const state = await db.loadState();
+      if (state) {
+        const normalized = normalize(state);
+        if (normalized) {
+          dbCache = normalized;
+          await migrateDataUrlImages(dbCache);
+          return dbCache;
+        }
+      }
+    } catch (e) {
+      console.error('[mysql] 读取数据失败：' + e.message);
+      throw e; // 不静默回退到另一份存储，避免两端数据分叉
+    }
+  }
+
+  // 降级：JSON 文件
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const db = normalize(JSON.parse(raw));
-    if (db) {
-      dbCache = db;
-      migrateDataUrlImages(db); // 兼容旧数据：base64 图片转文件
-      return db;
+    const parsed = normalize(JSON.parse(raw));
+    if (parsed) {
+      dbCache = parsed;
+      await migrateDataUrlImages(dbCache);
+      return dbCache;
     }
   } catch (e) {
     // 文件不存在或损坏时按未初始化处理
   }
   const seeded = buildSeedDb();
-  persist(seeded);
+  await persist(seeded);
   return seeded;
 }
 
-// 落盘：写临时文件后原子替换，避免写一半损坏
-function persist(db) {
+// 落盘：MySQL 全量事务写入；降级模式下写临时文件后原子替换，避免写一半损坏
+async function persist(state) {
+  if (db.enabled) {
+    await db.saveState(state);
+    dbCache = state;
+    return;
+  }
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
   fs.renameSync(tmp, DB_FILE);
-  dbCache = db;
+  dbCache = state;
 }
 
-function saveDb(db) {
+async function saveDb(state) {
   try {
-    persist(db);
+    await persist(state);
     return { data: true, error: null };
   } catch (e) {
+    console.error('[storage] 写入失败：' + e.message);
     return { data: null, error: { code: 'SERVER_STORAGE', message: '数据库写入失败' } };
   }
 }
 
+// 启动时调用：先探测 MySQL，再加载数据（或播种）
+async function init() {
+  await db.init();
+  await loadDb();
+}
+
 // ---------- 用户 ----------
-function upsertUser(payload) {
-  const db = loadDb();
+async function upsertUser(payload) {
+  const state = await loadDb();
   let user = null;
   if (payload.userId) {
-    user = db.users.find((u) => u.userId === payload.userId) || null;
+    user = state.users.find((u) => u.userId === payload.userId) || null;
   }
   if (!user) {
     user = {
@@ -300,28 +332,28 @@ function upsertUser(payload) {
       isAdmin: false, // 管理员标识：仅可通过管理端「管理员」页设置，用户端无法自行提升
       createdAt: Date.now(),
     };
-    db.users.push(user);
+    state.users.push(user);
   }
   if (typeof payload.nickname === 'string' && payload.nickname) user.nickname = payload.nickname;
   if (typeof payload.avatar === 'string') user.avatar = normalizeImageField(payload.avatar, 'avatar');
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: user, error: null };
 }
 
-function getUser(userId) {
-  const db = loadDb();
-  return db.users.find((u) => u.userId === userId) || null;
+async function getUser(userId) {
+  const state = await loadDb();
+  return state.users.find((u) => u.userId === userId) || null;
 }
 
 // 微信登录：以 openid 作为稳定 userId，实现同一微信号跨设备数据互通。
 // 首次用 openid 登录时，若客户端带来旧的本地随机 userId（migrateUserId），
 // 则把该旧账号的管理员标识、头像昵称与全部预约记录迁移到 openid 账号，避免历史数据丢失。
-function loginByWeChat(payload) {
+async function loginByWeChat(payload) {
   const openid = String((payload && payload.openid) || '').trim();
   if (!openid) return { data: null, error: { code: 'INVALID_OPENID', message: '微信身份标识无效' } };
   const userId = 'wx_' + openid; // 加前缀与本地随机账号区分
-  const db = loadDb();
-  let user = db.users.find((u) => u.userId === userId) || null;
+  const state = await loadDb();
+  let user = state.users.find((u) => u.userId === userId) || null;
   if (!user) {
     user = {
       userId,
@@ -331,34 +363,34 @@ function loginByWeChat(payload) {
       isAdmin: false,
       createdAt: Date.now(),
     };
-    db.users.push(user);
+    state.users.push(user);
 
     // 迁移旧本地账号：管理员标识 / 头像昵称 / 预约记录
     const migrateId = String((payload && payload.migrateUserId) || '').trim();
     if (migrateId && migrateId !== userId) {
-      const old = db.users.find((u) => u.userId === migrateId);
+      const old = state.users.find((u) => u.userId === migrateId);
       if (old) {
         user.isAdmin = !!old.isAdmin;
         if (old.nickname && old.nickname !== '微信用户') user.nickname = old.nickname;
         if (old.avatar) user.avatar = old.avatar;
-        db.users = db.users.filter((u) => u.userId !== migrateId); // 移除旧账号，避免重复
+        state.users = state.users.filter((u) => u.userId !== migrateId); // 移除旧账号，避免重复
       }
-      db.bookings.forEach((bk) => {
+      state.bookings.forEach((bk) => {
         if (bk.userId === migrateId) bk.userId = userId;
       });
     }
   }
   if (typeof payload.nickname === 'string' && payload.nickname) user.nickname = payload.nickname;
   if (typeof payload.avatar === 'string' && payload.avatar) user.avatar = normalizeImageField(payload.avatar, 'avatar');
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: user, error: null };
 }
 
 // ---------- 管理员用户管理（管理端 H5 维护） ----------
 // 用户列表（含管理员标识），供管理端绑定微信号
-function listUsers() {
-  const db = loadDb();
-  const list = db.users
+async function listUsers() {
+  const state = await loadDb();
+  const list = state.users
     .map((u) => ({
       userId: u.userId,
       nickname: u.nickname,
@@ -371,32 +403,32 @@ function listUsers() {
 }
 
 // 设置 / 取消管理员
-function setUserAdmin(userId, isAdmin) {
-  const db = loadDb();
-  const user = db.users.find((u) => u.userId === userId);
+async function setUserAdmin(userId, isAdmin) {
+  const state = await loadDb();
+  const user = state.users.find((u) => u.userId === userId);
   if (!user) return { data: null, error: { code: 'NOT_FOUND', message: '用户不存在' } };
   user.isAdmin = !!isAdmin;
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: { userId: user.userId, isAdmin: user.isAdmin }, error: null };
 }
 
 // ---------- 活动（Banner） ----------
-function getBanners() {
-  const db = loadDb();
-  return { data: db.banners.filter((b) => b.active).map(withImageData), error: null };
+async function getBanners() {
+  const state = await loadDb();
+  return { data: state.banners.filter((b) => b.active).map(withImageData), error: null };
 }
 
-function getAllBanners() {
-  const db = loadDb();
-  return { data: db.banners.map(ensureBannerShape).map(withImageData), error: null };
+async function getAllBanners() {
+  const state = await loadDb();
+  return { data: state.banners.map(ensureBannerShape).map(withImageData), error: null };
 }
 
-function findBanner(db, id) {
-  return db.banners.map(ensureBannerShape).find((b) => b.id === id) || null;
+function findBanner(state, id) {
+  return state.banners.map(ensureBannerShape).find((b) => b.id === id) || null;
 }
 
-function addBanner(payload) {
-  const db = loadDb();
+async function addBanner(payload) {
+  const state = await loadDb();
   const banner = {
     id: genId('b'),
     image: normalizeImageField(payload.image, 'banner') || '',
@@ -405,65 +437,65 @@ function addBanner(payload) {
     regions: [],
     slots: [],
   };
-  db.banners.push(banner);
-  const res = saveDb(db);
+  state.banners.push(banner);
+  const res = await saveDb(state);
   return res.error ? res : { data: banner, error: null };
 }
 
-function updateBanner(id, patch) {
-  const db = loadDb();
-  const banner = findBanner(db, id);
+async function updateBanner(id, patch) {
+  const state = await loadDb();
+  const banner = findBanner(state, id);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   if (typeof patch.title === 'string') banner.title = patch.title.trim();
   if (typeof patch.image === 'string' && patch.image) banner.image = normalizeImageField(patch.image, 'banner');
   if (typeof patch.active === 'boolean') banner.active = patch.active;
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: banner, error: null };
 }
 
-function removeBanner(id) {
-  const db = loadDb();
-  const idx = db.banners.findIndex((b) => b.id === id);
+async function removeBanner(id) {
+  const state = await loadDb();
+  const idx = state.banners.findIndex((b) => b.id === id);
   if (idx < 0) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
-  db.banners.splice(idx, 1);
-  const res = saveDb(db);
+  state.banners.splice(idx, 1);
+  const res = await saveDb(state);
   return res.error ? res : { data: true, error: null };
 }
 
 // ---------- 活动地区 ----------
-function getActivityRegions(bannerId) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function getActivityRegions(bannerId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   return { data: banner.regions, error: null };
 }
 
-function addActivityRegion(bannerId, name) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function addActivityRegion(bannerId, name) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   const region = { id: bannerId + '_' + genId('r'), name: (name || '').trim() };
   banner.regions.push(region);
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: region, error: null };
 }
 
-function removeActivityRegion(bannerId, regionId) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function removeActivityRegion(bannerId, regionId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   const idx = banner.regions.findIndex((r) => r.id === regionId);
   if (idx < 0) return { data: null, error: { code: 'NOT_FOUND', message: '地区不存在' } };
   banner.regions.splice(idx, 1);
   banner.slots = banner.slots.filter((s) => s.regionId !== regionId);
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: true, error: null };
 }
 
 // ---------- 活动时段 ----------
-function getActivitySlots(bannerId) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function getActivitySlots(bannerId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   const list = banner.slots
     .slice()
@@ -471,9 +503,9 @@ function getActivitySlots(bannerId) {
   return { data: list, error: null };
 }
 
-function getActivityDates(bannerId, regionId) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function getActivityDates(bannerId, regionId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: [], error: null };
   // 已结束活动也返回全部日期（用户端展示地址/日期/时段，过期项由客户端置灰不可选）
   const set = {};
@@ -483,9 +515,9 @@ function getActivityDates(bannerId, regionId) {
   return { data: Object.keys(set).sort(), error: null };
 }
 
-function getSlotsByRegionDate(bannerId, regionId, date) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function getSlotsByRegionDate(bannerId, regionId, date) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: [], error: null };
   const list = banner.slots
     .filter((s) => s.regionId === regionId && s.date === date)
@@ -493,9 +525,9 @@ function getSlotsByRegionDate(bannerId, regionId, date) {
   return { data: list, error: null };
 }
 
-function addSlotBatch(bannerId, payload) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function addSlotBatch(bannerId, payload) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   if (!payload.regionId || !payload.date) {
     return { data: null, error: { code: 'INVALID_PAYLOAD', message: '请选择地区和日期' } };
@@ -532,40 +564,40 @@ function addSlotBatch(bannerId, payload) {
     });
     created += 1;
   }
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: { created, requested: timeLabels.length }, error: null };
 }
 
-function removeSlot(bannerId, slotId) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function removeSlot(bannerId, slotId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   const idx = banner.slots.findIndex((s) => s.id === slotId);
   if (idx < 0) return { data: null, error: { code: 'NOT_FOUND', message: '时段不存在' } };
   banner.slots.splice(idx, 1);
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: true, error: null };
 }
 
 // 清空活动的全部已设时段（预约记录保留）
-function clearActivitySlots(bannerId) {
-  const db = loadDb();
-  const banner = findBanner(db, bannerId);
+async function clearActivitySlots(bannerId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
   if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
   banner.slots = [];
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: true, error: null };
 }
 
 // ---------- 预约 ----------
-function createBooking(payload) {
-  const db = loadDb();
+async function createBooking(payload) {
+  const state = await loadDb();
   const name = String(payload.name || '').trim();
   if (!isValidChineseName(name)) {
     return { data: null, error: { code: 'INVALID_NAME', message: '姓名必须为至少两位汉字' } };
   }
   let hit = null;
-  for (const b of db.banners) {
+  for (const b of state.banners) {
     ensureBannerShape(b);
     const slot = b.slots.find((s) => s.id === payload.slotId);
     if (slot) {
@@ -584,7 +616,7 @@ function createBooking(payload) {
   // 新规则：同一身份信息（身份证号）+ 同一地点 + 同一日期时段只能预约一次；
   // 已取消（canceled=true）的记录资格已释放，不再计入；其他地点/时段仍可正常预约。
   const idNorm = normalizeIdNumber(payload.idNumber);
-  const dup = db.bookings.find((bk) => {
+  const dup = state.bookings.find((bk) => {
     if (bk.canceled) return false;
     const sameIdentity = idNorm
       ? normalizeIdNumber(bk.idNumber) === idNorm
@@ -620,8 +652,8 @@ function createBooking(payload) {
     createdAt: Date.now(),
   };
   booking.qrPayload = buildQrPayload(booking.id);
-  db.bookings.push(booking);
-  const res = saveDb(db);
+  state.bookings.push(booking);
+  const res = await saveDb(state);
   if (res.error) {
     hit.slot.booked -= 1;
     return res;
@@ -673,10 +705,10 @@ function decorateBooking(booking) {
 }
 
 // 未核销自动退款扫描：预约时段已结束仍未核销 → 票款自动原路退回（演示环境模拟到账）
-function sweepAutoRefund(db) {
+async function sweepAutoRefund(state) {
   let changed = 0;
   const now = Date.now();
-  for (const bk of db.bookings) {
+  for (const bk of state.bookings) {
     if (bk.status === 'booked' && !bk.refunded && slotEnded(bk.date, bk.timeLabel)) {
       bk.refunded = true;
       bk.refundAmount = bk.price;
@@ -684,24 +716,24 @@ function sweepAutoRefund(db) {
       changed += 1;
     }
   }
-  if (changed > 0) saveDb(db);
+  if (changed > 0) await saveDb(state);
   return changed;
 }
 
-function getBookingsByUser(userId) {
-  const db = loadDb();
-  sweepAutoRefund(db);
-  const list = db.bookings
+async function getBookingsByUser(userId) {
+  const state = await loadDb();
+  await sweepAutoRefund(state);
+  const list = state.bookings
     .filter((b) => b.userId === userId)
     .map(decorateBooking)
     .sort((a, b) => (a.date + a.timeLabel < b.date + b.timeLabel ? 1 : -1));
   return { data: list, error: null };
 }
 
-function getAllBookings() {
-  const db = loadDb();
-  sweepAutoRefund(db);
-  const list = db.bookings
+async function getAllBookings() {
+  const state = await loadDb();
+  await sweepAutoRefund(state);
+  const list = state.bookings
     .map(decorateBooking)
     .sort((a, b) => b.createdAt - a.createdAt);
   return { data: list, error: null };
@@ -709,9 +741,9 @@ function getAllBookings() {
 
 // 取消预约：开始前 24 小时以上可自助取消
 // 效果：全额退款 + 核销码作废 + 释放预约名额与预约资格（同一身份可再次预约该时段）
-function cancelBooking(id, userId) {
-  const db = loadDb();
-  const booking = db.bookings.find((b) => b.id === id);
+async function cancelBooking(id, userId) {
+  const state = await loadDb();
+  const booking = state.bookings.find((b) => b.id === id);
   if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
   if (booking.canceled) {
     return { data: null, error: { code: 'ALREADY_CANCELED', message: '该预约已取消' } };
@@ -741,19 +773,19 @@ function cancelBooking(id, userId) {
   booking.qrPayload = '';
   booking.qrVoidedAt = now;
   // 释放名额：对应时段 booked 计数回退
-  const banner = db.banners.find((b) => Array.isArray(b.slots) && b.slots.some((s) => s.id === booking.slotId));
+  const banner = state.banners.find((b) => Array.isArray(b.slots) && b.slots.some((s) => s.id === booking.slotId));
   const slot = banner && banner.slots.find((s) => s.id === booking.slotId);
   if (slot && slot.booked > 0) slot.booked -= 1;
 
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: decorateBooking(booking), error: null };
 }
 
 // 核销：仅标记入场，不再触发退款（未在预约时间内核销的票款由系统自动退回）
-function checkInBooking(id) {
-  const db = loadDb();
-  sweepAutoRefund(db);
-  const booking = db.bookings.find((b) => b.id === id);
+async function checkInBooking(id) {
+  const state = await loadDb();
+  await sweepAutoRefund(state);
+  const booking = state.bookings.find((b) => b.id === id);
   if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
   if (booking.canceled) {
     return { data: null, error: { code: 'CANCELED', message: '该预约已取消，核销码已作废' } };
@@ -766,12 +798,12 @@ function checkInBooking(id) {
   }
   booking.status = 'checked';
   booking.checkedAt = Date.now();
-  const res = saveDb(db);
+  const res = await saveDb(state);
   return res.error ? res : { data: decorateBooking(booking), error: null };
 }
 
 // 解析二维码内容并核销：格式 FEB|<bookingId>|<checksum>
-function checkInByCode(code) {
+async function checkInByCode(code) {
   const raw = String(code || '').trim();
   const parts = raw.split('|');
   if (parts.length !== 3 || parts[0] !== 'FEB') {
@@ -785,14 +817,14 @@ function checkInByCode(code) {
 }
 
 // ---------- 往期活动 ----------
-function getPastEvents() {
-  const db = loadDb();
-  const list = db.pastEvents.slice().sort((a, b) => (a.startDate < b.startDate ? 1 : -1)).map(withImageData);
+async function getPastEvents() {
+  const state = await loadDb();
+  const list = state.pastEvents.slice().sort((a, b) => (a.startDate < b.startDate ? 1 : -1)).map(withImageData);
   return { data: list, error: null };
 }
 
-function addPastEvent(payload) {
-  const db = loadDb();
+async function addPastEvent(payload) {
+  const state = await loadDb();
   const event = {
     id: genId('p'),
     image: normalizeImageField(payload.image, 'past') || '',
@@ -800,35 +832,35 @@ function addPastEvent(payload) {
     startDate: payload.startDate,
     endDate: payload.endDate || payload.startDate,
   };
-  db.pastEvents.push(event);
-  const res = saveDb(db);
+  state.pastEvents.push(event);
+  const res = await saveDb(state);
   return res.error ? res : { data: event, error: null };
 }
 
-function removePastEvent(id) {
-  const db = loadDb();
-  const idx = db.pastEvents.findIndex((p) => p.id === id);
+async function removePastEvent(id) {
+  const state = await loadDb();
+  const idx = state.pastEvents.findIndex((p) => p.id === id);
   if (idx < 0) return { data: null, error: { code: 'NOT_FOUND', message: '往期活动不存在' } };
-  db.pastEvents.splice(idx, 1);
-  const res = saveDb(db);
+  state.pastEvents.splice(idx, 1);
+  const res = await saveDb(state);
   return res.error ? res : { data: true, error: null };
 }
 
 // ---------- 地址 ----------
-function getAddresses() {
-  const db = loadDb();
-  return { data: db.addresses, error: null };
+async function getAddresses() {
+  const state = await loadDb();
+  return { data: state.addresses, error: null };
 }
 
-function saveAddress(payload) {
-  const db = loadDb();
+async function saveAddress(payload) {
+  const state = await loadDb();
   if (payload.id) {
-    const addr = db.addresses.find((a) => a.id === payload.id);
+    const addr = state.addresses.find((a) => a.id === payload.id);
     if (!addr) return { data: null, error: { code: 'NOT_FOUND', message: '地址不存在' } };
     addr.name = payload.name;
     addr.phone = payload.phone;
     addr.detail = payload.detail;
-    const res = saveDb(db);
+    const res = await saveDb(state);
     return res.error ? res : { data: addr, error: null };
   }
   const addr = {
@@ -837,43 +869,44 @@ function saveAddress(payload) {
     phone: payload.phone,
     detail: payload.detail,
   };
-  db.addresses.push(addr);
-  const res = saveDb(db);
+  state.addresses.push(addr);
+  const res = await saveDb(state);
   return res.error ? res : { data: addr, error: null };
 }
 
-function removeAddress(id) {
-  const db = loadDb();
-  const idx = db.addresses.findIndex((a) => a.id === id);
+async function removeAddress(id) {
+  const state = await loadDb();
+  const idx = state.addresses.findIndex((a) => a.id === id);
   if (idx < 0) return { data: null, error: { code: 'NOT_FOUND', message: '地址不存在' } };
-  db.addresses.splice(idx, 1);
-  const res = saveDb(db);
+  state.addresses.splice(idx, 1);
+  const res = await saveDb(state);
   return res.error ? res : { data: true, error: null };
 }
 
 // ---------- 预约须知 ----------
-function getNotice() {
-  const db = loadDb();
-  ensureNotice(db);
-  return { data: db.notice, error: null };
+async function getNotice() {
+  const state = await loadDb();
+  ensureNotice(state);
+  return { data: state.notice, error: null };
 }
 
-function saveNotice(notice) {
-  const db = loadDb();
-  ensureNotice(db);
-  if (notice && typeof notice.intro === 'string') db.notice.intro = notice.intro;
-  if (notice && Array.isArray(notice.questions)) db.notice.questions = notice.questions;
-  const res = saveDb(db);
-  return res.error ? res : { data: db.notice, error: null };
+async function saveNotice(notice) {
+  const state = await loadDb();
+  ensureNotice(state);
+  if (notice && typeof notice.intro === 'string') state.notice.intro = notice.intro;
+  if (notice && Array.isArray(notice.questions)) state.notice.questions = notice.questions;
+  const res = await saveDb(state);
+  return res.error ? res : { data: state.notice, error: null };
 }
 
 // ---------- 管理员 ----------
-function checkAdminPassword(pw) {
-  const db = loadDb();
-  return pw === db.meta.adminPassword;
+async function checkAdminPassword(pw) {
+  const state = await loadDb();
+  return pw === state.meta.adminPassword;
 }
 
 module.exports = {
+  init,
   todayStr,
   loadDb,
   getBanners,

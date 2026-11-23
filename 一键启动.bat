@@ -9,6 +9,9 @@ title Flash Event Booking Launcher
 
 cd /d "%~dp0server"
 
+rem Install dependencies on first run (mysql2 driver)
+if not exist node_modules call npm install
+
 rem Start backend in its own window (keep it open to see logs)
 start "FlashEvent Booking Server" cmd /k "node server.js"
 

@@ -1,9 +1,14 @@
 {
   "name": "flash-event-booking-server",
-  "version": "1.0.0",
-  "description": "快闪活动预约系统后端：小程序用户端与管理端 H5 共用（零依赖，Node 原生 http）",
+  "version": "1.1.0",
+  "description": "快闪活动预约系统后端：小程序用户端与管理端 H5 共用（Node 原生 http + MySQL，未配置时降级 JSON 文件）",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "db:init": "node -e \"require('./lib/db').init().then(()=>process.exit(0))\"",
+    "db:migrate": "node scripts/migrate-to-mysql.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.24.6"
   }
 }
