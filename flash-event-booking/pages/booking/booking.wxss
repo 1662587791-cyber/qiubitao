@@ -1,0 +1,322 @@
+.page {
+  padding: 32rpx 36rpx 200rpx;
+  box-sizing: border-box;
+}
+
+.event-head {
+  margin-bottom: 24rpx;
+}
+
+.event-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+}
+
+.event-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 40rpx;
+  font-weight: 800;
+  color: #1f2329;
+}
+
+.notice-link {
+  flex-shrink: 0;
+  height: 56rpx;
+  padding: 0 28rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #FCF0F6;
+  color: #D17FA5;
+  border: 2rpx solid #D17FA5;
+  border-radius: 28rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+}
+
+.event-sub {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+.section-head {
+  margin-bottom: 16rpx;
+}
+
+.section-title {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #1f2329;
+  display: block;
+}
+
+.section-sub {
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+/* ---------- 选择器 ---------- */
+.picker-row {
+  display: flex;
+  gap: 24rpx;
+}
+
+.picker-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.picker-value {
+  background: #f5f7fa;
+  border-radius: 16rpx;
+  height: 88rpx;
+  padding: 0 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 28rpx;
+  color: #1f2329;
+}
+
+.picker-arrow {
+  color: #9aa0a6;
+  font-size: 30rpx;
+}
+
+/* 地区/日期两行排列：标题在上，内容横向滑动；模块间距统一 24rpx */
+.pick-cols {
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+}
+
+.pick-col {
+  width: 100%;
+  min-width: 0;
+}
+
+.chip-scroll {
+  white-space: nowrap;
+  width: 100%;
+  margin-top: 16rpx;
+}
+
+/* 地区/日期按钮框：与时间段按钮框保持一致（同底色、同圆角、同描边选中态） */
+.pick-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #f5f7fa;
+  color: #1f2329;
+  border: 3rpx solid transparent;
+  border-radius: 20rpx;
+  height: 76rpx;
+  padding: 0 30rpx;
+  font-size: 26rpx;
+  margin-right: 16rpx;
+  box-sizing: border-box;
+}
+
+.pick-chip-active {
+  background: #FCF0F6;
+  color: #D17FA5;
+  border-color: #D17FA5;
+  font-weight: 600;
+}
+
+/* 过期日期：置灰展示，不可选中 */
+.pick-chip-disabled {
+  opacity: 0.45;
+  color: #b8bdc4;
+}
+
+.pick-empty {
+  display: inline-block;
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+/* ---------- 时间段：一行两列、严格对齐 ---------- */
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16rpx;
+}
+
+.slot {
+  background: #f5f7fa;
+  border: 3rpx solid transparent;
+  border-radius: 20rpx;
+  padding: 24rpx;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.slot-selected {
+  border-color: #D17FA5;
+  background: #FCF0F6;
+}
+
+.slot-full {
+  opacity: 0.55;
+}
+
+/* 已超过结束时间的时段：置灰，不可选中 */
+.slot-ended {
+  opacity: 0.5;
+}
+
+.slot-time {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #1f2329;
+}
+
+.slot-price {
+  margin-top: 8rpx;
+  font-size: 26rpx;
+  color: #D17FA5;
+  font-weight: 600;
+}
+
+.slot-left {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #16a34a;
+}
+
+.slot-full-text {
+  color: #9aa0a6;
+}
+
+/* ---------- 底部预约栏 ---------- */
+.footer-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #ffffff;
+  padding: 20rpx 36rpx calc(20rpx + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-shadow: 0 -6rpx 24rpx rgba(31, 35, 41, 0.08);
+}
+
+.footer-price {
+  display: flex;
+  align-items: baseline;
+}
+
+.footer-price-label {
+  font-size: 24rpx;
+  color: #6b7280;
+  margin-right: 12rpx;
+}
+
+.footer-price-num {
+  font-size: 40rpx;
+  font-weight: 800;
+  color: #D17FA5;
+}
+
+.footer-price-none {
+  color: #c4c9cf;
+}
+
+.footer-btn {
+  flex: 1;
+  width: 100%;
+}
+
+/* ---------- 实名弹窗：标题/说明/表单/按钮上下间距统一 24rpx ---------- */
+.realname-title {
+  text-align: left;
+}
+
+.realname-notice {
+  font-size: 24rpx;
+  color: #AC6E90;
+  line-height: 1.6;
+  margin-bottom: 24rpx;
+  text-align: left;
+}
+
+/* ---------- 支付弹窗：摘要内部上下与行间均为 24rpx，与标题/按钮间距一致 ---------- */
+.pay-summary {
+  background: #f5f7fa;
+  border-radius: 16rpx;
+  padding: 12rpx 24rpx;
+  margin-bottom: 24rpx;
+}
+
+.pay-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 12rpx 0;
+}
+
+.pay-key {
+  font-size: 26rpx;
+  color: #6b7280;
+}
+
+.pay-val {
+  font-size: 26rpx;
+  color: #1f2329;
+  font-weight: 500;
+  max-width: 420rpx;
+  text-align: right;
+}
+
+.pay-price {
+  color: #D17FA5;
+  font-weight: 800;
+  font-size: 34rpx;
+}
+
+/* ---------- 成功弹窗（页面正中） ---------- */
+.mask-center {
+  align-items: center;
+}
+
+.popup-center {
+  border-radius: 32rpx;
+  width: calc(100% - 80rpx);
+  align-self: center;
+  margin-bottom: 0;
+}
+
+.qr-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 24rpx;
+}
+
+.qr-canvas {
+  width: 360rpx;
+  height: 360rpx;
+  border-radius: 16rpx;
+}
+
+/* 弹窗底部已由 .popup 提供 40rpx 内边距，末块不再额外留白 */
+.qr-tip {
+  display: block;
+  text-align: center;
+  font-size: 24rpx;
+  color: #AC6E90;
+  margin-bottom: 0;
+  line-height: 1.6;
+}
+
+/* 预约页主按钮覆盖全局橙色为主题色 */
+.footer-btn, .realname-confirm, .pay-confirm { background: #E7A0C4; }
+.pay-confirm[disabled] { background: #F2C6DC; }

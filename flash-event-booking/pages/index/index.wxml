@@ -1,0 +1,66 @@
+<!-- 顶部固定导航区：覆盖胶囊行，钉在顶部不随内容滚动 -->
+<view class="nav-bar" style="height:{{navPadTop}}px">
+  <image class="brand-logo" src="/assets/brand/logo-small.png" mode="heightFix" style="top:{{logoTop}}px;left:{{logoLeft}}px;height:{{logoHeight}}px" />
+</view>
+
+<!-- 内容滚动区：有效滑动范围为胶囊行以下的部分 -->
+<scroll-view
+  class="content-scroll"
+  scroll-y
+  enhanced
+  show-scrollbar="{{false}}"
+  refresher-enabled
+  refresher-triggered="{{refreshing}}"
+  bindrefresherrefresh="onPullDownRefresh"
+  style="top:{{navPadTop}}px"
+>
+  <view class="page">
+    <!-- 后端连接失败提示 -->
+    <view class="net-error" wx:if="{{loadError}}">
+      <text class="net-error-title">无法连接本地后端服务</text>
+      <text class="net-error-text">请依次检查：1) 后端已启动（node server.js）；2) 手机与电脑连接同一个 WiFi；3) utils/store.js 里 BASE 的 IP 是电脑当前 WiFi 地址；4) Windows 防火墙放行 3000 端口；5) 真机预览开启调试模式（或配置 request 合法域名）。</text>
+      <button class="btn-primary net-error-btn" bindtap="retryLoad">重新加载</button>
+    </view>
+
+    <!-- 大 Banner：1:1 比例，左右露出相邻活动，自动轮播 -->
+    <swiper
+      class="banner-swiper"
+      wx:if="{{!loadError && banners.length > 0}}"
+      current="{{bannerCurrent}}"
+      previous-margin="70rpx"
+      next-margin="70rpx"
+      circular
+      autoplay
+      interval="4000"
+      bindchange="onBannerChange"
+    >
+      <swiper-item wx:for="{{banners}}" wx:key="id">
+        <view class="banner-slide {{bannerCurrent === index ? 'banner-active' : ''}}" data-id="{{item.id}}" bindtap="onBannerTap">
+          <image class="banner-image" src="{{item.imageData || item.image}}" mode="aspectFill" />
+          <view class="banner-caption">
+            <text class="banner-title">{{item.title}}</text>
+            <text class="banner-cta">点击预约 ›</text>
+          </view>
+        </view>
+      </swiper-item>
+    </swiper>
+    <view class="banner-dots" wx:if="{{!loadError && banners.length > 0}}">
+      <view wx:for="{{banners}}" wx:key="id" class="dot {{bannerCurrent === index ? 'dot-active' : ''}}"></view>
+    </view>
+
+    <!-- 往期活动 -->
+    <view class="section">
+      <view class="section-head">
+        <text class="section-title">往期活动</text>
+      </view>
+      <view class="past-card" wx:for="{{pastEvents}}" wx:key="id">
+        <image class="past-image" src="{{item.imageData || item.image}}" mode="aspectFill" />
+        <view class="past-info">
+          <text class="past-name">{{item.name}}</text>
+          <text class="past-date">{{item.startDate}} ~ {{item.endDate}}</text>
+        </view>
+      </view>
+      <view class="empty" wx:if="{{pastEvents.length === 0}}">暂无往期活动</view>
+    </view>
+  </view>
+</scroll-view>

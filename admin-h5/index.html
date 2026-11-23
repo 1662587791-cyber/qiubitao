@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>快闪活动预约 · H5 管理端</title>
+<style>
+:root {
+  --primary: #E7A0C4;
+  --primary-light: #FCF0F6;
+  --text: #1f2329;
+  --text-sub: #6b7280;
+  --text-muted: #9aa0a6;
+  --bg: #f5f7fa;
+  --line: #f0f1f2;
+  --green: #16a34a;
+  --red: #e04f4f;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  touch-action: manipulation; /* 禁止双击缩放 */
+  overscroll-behavior: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  font-size: 14px;
+  min-height: 100vh;
+}
+.wrap { max-width: 960px; margin: 0 auto; padding: 24px 16px 60px; }
+.card { background: #fff; border-radius: 16px; padding: 20px; margin-bottom: 16px; }
+.card-title { font-size: 16px; font-weight: 700; margin-bottom: 14px; }
+.title-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.title-row .card-title { margin-bottom: 0; }
+.sub { color: var(--text-muted); font-size: 12px; }
+.btn {
+  border: none; cursor: pointer; border-radius: 10px; font-size: 14px; font-weight: 600;
+  height: 44px; padding: 0 24px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.btn-primary { background: #1f2329; color: #fff; }
+.btn-primary:hover { opacity: 0.92; }
+.btn-ghost { background: #1f2329; color: #fff; }
+.btn-danger { background: #1f2329; color: #fff; height: 32px; padding: 0 14px; font-size: 12px; }
+.btn-sm { height: 32px; padding: 0 14px; font-size: 12px; border-radius: 10px; }
+.link-btn { background: none; border: none; color: #1f2329; font-weight: 600; cursor: pointer; font-size: 13px; padding: 4px 0; }
+.link-btn.danger { color: #1f2329; }
+input[type="text"], input[type="number"], input[type="password"], textarea, select {
+  width: 100%; background: var(--bg); border: 1px solid transparent; border-radius: 10px;
+  height: 44px; padding: 0 14px; font-size: 14px; color: var(--text); outline: none; font-family: inherit;
+}
+textarea { height: auto; min-height: 96px; padding: 12px 14px; line-height: 1.7; resize: vertical; }
+input:focus, textarea:focus { border-color: var(--primary); background: #fff; }
+.form-item { margin-bottom: 14px; }
+.form-label { display: block; font-size: 13px; color: var(--text-sub); margin-bottom: 8px; }
+.form-two { display: flex; gap: 12px; }
+.form-half { flex: 1; }
+/* 顶部导航栏：横向滑动 */
+.nav {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: #fff;
+  border-radius: 14px;
+  padding: 6px;
+  margin-bottom: 20px;
+  gap: 4px;
+  box-shadow: 0 2px 10px rgba(31, 35, 41, 0.06);
+}
+.nav::-webkit-scrollbar { display: none; }
+.nav-item {
+  flex: 0 0 auto;
+  min-width: 92px;
+  white-space: nowrap;
+  text-align: center;
+  padding: 12px 16px;
+  border-radius: 10px;
+  cursor: pointer;
+  color: var(--text-sub);
+  font-size: 14px;
+  border: none;
+  background: none;
+  font-weight: 600;
+  -webkit-tap-highlight-color: transparent;
+}
+.nav-item.active { background: #1f2329; color: #fff; }
+/* 密码门 */
+.gate { max-width: 420px; margin: 12vh auto 0; text-align: center; padding: 40px 32px; }
+.gate h1 { font-size: 22px; margin-bottom: 8px; }
+.gate p { color: var(--text-muted); font-size: 13px; margin-bottom: 24px; }
+/* 统计 */
+.stat-grid { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.stat-chip { background: var(--bg); border-radius: 10px; padding: 8px 12px; font-size: 12px; color: var(--text-sub); }
+.stat-chip b { font-size: 15px; margin-right: 4px; color: var(--text-muted); }
+.stat-chip.s-booked b { color: var(--text-muted); }
+.stat-chip.s-checked b { color: var(--text-muted); }
+.stat-chip.s-expired b { color: var(--text-muted); }
+.stat-chip.s-canceled b { color: var(--text-muted); }
+.act-row { display: flex; align-items: center; gap: 14px; }
+.thumb { width: 72px; height: 72px; border-radius: 10px; object-fit: cover; background: var(--bg); flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 11px; overflow: hidden; }
+.act-info { flex: 1; min-width: 0; }
+.act-title { font-weight: 700; font-size: 15px; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 状态标签 */
+.tag { display: inline-block; font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: 10px; }
+.tag-booked { background: var(--primary-light); color: var(--primary); }
+.tag-checked { background: #e8f7ee; color: var(--green); }
+.tag-expired { background: #f3f4f6; color: var(--text-muted); }
+.tag-canceled { background: #f3f4f6; color: var(--text-muted); }
+/* 状态过滤导航 */
+.filter-nav { display: flex; background: #fff; border-radius: 14px; padding: 6px; margin-bottom: 16px; }
+.filter-item { flex: 1; text-align: center; padding: 10px 0; border-radius: 10px; cursor: pointer; color: var(--text-sub); font-size: 13px; }
+.filter-item.active { background: #1f2329; color: #fff; font-weight: 700; }
+.filter-item b { display: block; font-size: 17px; }
+/* 活动配置页一级导航（配置/已配置）与二级日期导航（横向可滑动） */
+.seg-nav { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 12px; -webkit-overflow-scrolling: touch; }
+.seg-nav::-webkit-scrollbar { display: none; }
+.seg-item { flex-shrink: 0; padding: 9px 24px; border-radius: 10px; background: #fff; color: var(--text-sub); font-size: 13px; border: 1px solid var(--line); cursor: pointer; user-select: none; }
+.seg-item.active { background: #1f2329; border-color: #1f2329; color: #fff; font-weight: 700; }
+/* 一级导航：配置 / 已配置，一行两列平分 */
+.cfg-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+.cfg-tab {
+  flex: 1 1 50%; text-align: center; padding: 11px 0; border-radius: 10px;
+  background: #fff; color: var(--text-sub); font-size: 14px; font-weight: 600;
+  border: 1px solid var(--line); cursor: pointer; user-select: none;
+}
+.cfg-tab.active { background: #1f2329; border-color: #1f2329; color: #fff; font-weight: 700; }
+/* 二级导航（按地点）/ 三级导航（按日期）：弱化显示，与一级 Tab 区分 */
+.cfg-sub-nav { padding-top: 0; }
+.cfg-date-nav { padding-top: 0; }
+.cfg-sub-nav .seg-item, .cfg-date-nav .seg-item { padding: 7px 18px; font-size: 12px; border-radius: 10px; }
+.cfg-sub-nav .seg-item.active, .cfg-date-nav .seg-item.active { background: #1f2329; border-color: #1f2329; color: #fff; }
+.cfg-date-nav .seg-item { background: transparent; border-color: transparent; color: var(--text-sub); }
+.cfg-date-nav .seg-item.active { background: #1f2329; color: #fff; }
+/* 已配置时段：一行两列卡片 */
+.slot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.slot-card {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px; min-width: 0; box-sizing: border-box;
+}
+.slot-card.past { opacity: 0.6; }
+.slot-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.slot-card-time { font-weight: 700; font-size: 14px; color: var(--text); }
+.slot-card-del { flex-shrink: 0; font-size: 12px; }
+.slot-card-region { color: var(--primary); font-size: 11px; margin-top: 6px; word-break: break-all; }
+.slot-card-meta { color: var(--text-muted); font-size: 12px; margin-top: 6px; }
+.slot-card-past { color: var(--red); font-size: 11px; margin-top: 4px; }
+/* 预约卡片 */
+.bk-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.bk-name { font-weight: 700; font-size: 15px; }
+.bk-rows { display: flex; flex-direction: column; gap: 6px; }
+.bk-row { color: var(--text-sub); font-size: 13px; }
+.bk-row.refund { color: #1a9e6b; }
+/* 两列选择网格 */
+.grid2 { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.cell {
+  width: calc(50% - 5px); height: 48px; border-radius: 10px; background: var(--bg);
+  display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--text);
+  border: 2px solid transparent; cursor: pointer; padding: 0 12px; text-align: center;
+}
+.cell.active { background: #1f2329; border-color: #1f2329; color: #fff; font-weight: 700; }
+.cell.del-wrap { justify-content: space-between; background: #1f2329; color: #fff; }
+.cell .del { color: #fff; font-weight: 700; padding-left: 8px; }
+.cell.removed { opacity: 0.55; border: 2px dashed var(--red); color: var(--red); text-decoration: line-through; justify-content: center; }
+.cell.cell-new { border: 2px dashed #1f2329; background: #fff; }
+.slot-removed .slot-l1, .slot-removed .slot-l2 { text-decoration: line-through; opacity: 0.55; }
+.group-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 0 6px; }
+.group-region { color: var(--primary); font-weight: 700; font-size: 14px; }
+.slot-row { display: flex; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.slot-row.first { border-top: 0; }
+.slot-info { flex: 1; min-width: 0; }
+.slot-l1 { font-weight: 600; font-size: 14px; }
+.slot-l2 { color: var(--text-muted); font-size: 12px; margin-top: 4px; }
+.empty { text-align: center; color: var(--text-muted); padding: 40px 0; font-size: 13px; }
+.notice-text { color: #AC6E90; font-size: 13px; line-height: 1.8; margin-bottom: 14px; text-align: left; }
+.qa-item { padding: 14px 0; border-top: 1px solid var(--line); }
+.qa-item.first { border-top: 0; padding-top: 0; }
+.qa-q { font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+.qa-a { color: var(--text-sub); font-size: 13px; padding-left: 18px; line-height: 1.7; }
+/* 活动图片：完整显示（contain 不裁切），按宽度自适应并限制最大高度 */
+.banner-prev { width: 100%; border-radius: 10px; background: var(--bg); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.banner-prev img { width: 100%; max-height: 320px; height: auto; display: block; object-fit: contain; border-radius: 10px; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/* 工作台活动卡：整卡可点击下钻，去掉原「查看」按钮 */
+.bench-card { cursor: pointer; -webkit-tap-highlight-color: transparent; transition: box-shadow .15s, transform .15s; }
+.bench-card:active { box-shadow: 0 2px 12px rgba(31, 35, 41, .14); transform: scale(.995); }
+/* 活动管理卡片：标题输入与按钮同高对齐，配置按钮通栏居中 */
+.act-edit-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.act-edit-row input[type="text"] { flex: 1; min-width: 0; height: 36px; font-size: 13px; }
+.act-edit-row .btn { flex-shrink: 0; height: 36px; border-radius: 10px; }
+.act-meta-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin-top: 12px; }
+.act-config-row { margin-top: 12px; }
+.act-config-row .btn { width: 100%; }
+.switch-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-sub); cursor: pointer; }
+.switch-label input { width: auto; }
+.notice-box { background: var(--primary-light); border: 1px solid #F4DDEC; border-radius: 10px; padding: 12px 14px; font-size: 12px; color: #AC6E90; line-height: 1.7; margin-bottom: 16px; }
+.hint { font-size: 12px; color: var(--text-muted); line-height: 1.7; margin: 8px 0 14px; }
+/* ---------- 手机端适配：缩小间距与字号，组件对齐，避免溢出与缩放 ---------- */
+@media (max-width: 600px) {
+  .wrap { padding: 12px 10px 40px; }
+  .card { padding: 14px; border-radius: 12px; margin-bottom: 12px; }
+  .card-title { font-size: 15px; }
+  .nav { padding: 4px; margin-bottom: 12px; gap: 2px; border-radius: 12px; }
+  .nav-item { min-width: 76px; padding: 9px 12px; font-size: 12px; }
+  .gate { margin: 6vh auto 0; padding: 28px 20px; }
+  .gate h1 { font-size: 20px; }
+  .btn { height: 40px; padding: 0 16px; font-size: 13px; }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 11px; border-radius: 10px; }
+  .btn-danger { height: 28px; padding: 0 10px; font-size: 11px; }
+  .act-row { gap: 10px; }
+  .thumb { width: 52px; height: 52px; border-radius: 8px; font-size: 10px; }
+  .act-title { font-size: 14px; }
+  .stat-grid { gap: 6px; }
+  .stat-chip { padding: 5px 8px; font-size: 11px; }
+  .stat-chip b { font-size: 13px; }
+  .filter-nav { padding: 4px; }
+  .filter-item { padding: 8px 0; font-size: 12px; }
+  .filter-item b { font-size: 15px; }
+  .seg-nav { padding-bottom: 8px; }
+  .seg-item { padding: 8px 14px; font-size: 12px; }
+  .cfg-tabs { gap: 6px; margin-bottom: 10px; }
+  .cfg-tab { padding: 10px 0; font-size: 13px; }
+  .cfg-sub-nav .seg-item, .cfg-date-nav .seg-item { padding: 6px 12px; font-size: 11px; }
+  .slot-grid { gap: 8px; }
+  .slot-card { padding: 10px; }
+  .slot-card-time { font-size: 13px; }
+  .slot-card-meta { font-size: 11px; }
+  .grid2 { gap: 8px; }
+  .cell { height: 42px; font-size: 12px; padding: 0 8px; }
+  .group-head { padding: 10px 0 4px; }
+  .slot-row { padding: 10px 0; }
+  .bk-name { font-size: 14px; }
+  .bk-row { font-size: 12px; }
+  .form-item { margin-bottom: 10px; }
+  .form-label { font-size: 12px; }
+  input[type="text"], input[type="number"], input[type="password"], textarea, select { height: 40px; font-size: 13px; }
+  .banner-prev img { max-height: 240px; border-radius: 8px; }
+  .act-edit-row { gap: 6px; }
+  .act-edit-row .btn { padding: 0 10px; font-size: 11px; }
+  .notice-box, .notice-text { font-size: 11px; }
+  .hint, .sub { font-size: 11px; }
+  .qa-q { font-size: 13px; }
+  .qa-a { font-size: 12px; }
+  .row-between { gap: 6px; }
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+'use strict';
+// ================= 数据层（前后端分离版）：全部通过 REST API 调用后端 server/，与小程序用户端共用同一数据库 =================
+const API_BASE = ''; // 同源：后端同时托管本页面，跨域部署时可改为 http://127.0.0.1:3000
+const TIME_PRESETS = ['08:00-09:00','09:00-10:00','10:00-11:00','11:00-12:00','12:00-13:00','13:00-14:00','14:00-15:00','15:00-16:00','16:00-17:00','17:00-18:00','18:00-19:00','19:00-20:00','20:00-21:00','21:00-22:00'];
+const STATUS_LABELS = { booked: '未核销', checked: '已核销', canceled: '已取消' };
+
+function apiRaw(method, path, body) {
+  return fetch(API_BASE + path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  }).then((res) => res.json());
+}
+
+function api(method, path, body) {
+  return apiRaw(method, path, body).then((res) => {
+    if (res && res.error) {
+      toast(res.error.message || '操作失败');
+      throw new Error(res.error.message || 'error');
+    }
+    return res.data;
+  }).catch((e) => {
+    if (!e || e.message === 'Failed to fetch') {
+      toast('无法连接后端服务，请在 server 目录执行 node server.js');
+      throw new Error('network');
+    }
+    throw e;
+  });
+}
+
+function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+function dateStr(off) { const d = new Date(Date.now() + off * 86400000); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function todayStr() { return dateStr(0); }
+
+// ================= 应用状态 =================
+const state = {
+  view: 'bench', // bench | acts | actConfig | actDetail | past | orders | notice
+  bannerId: '',
+  benchFilter: 'booked',
+  cfg: { regionId: '', regionLabel: '', date: todayStr(), selected: {}, custom: '', capacity: '20', price: '' },
+  // 活动配置页一级导航：config（配置）/ done（已配置）
+  // 仅「已配置」显示二级（按地点）/ 三级（按日期）导航
+  cfgTab: 'config',
+  cfgRegionFilter: 'all', // 二级：all 或地区 id
+  cfgDateFilter: 'all',   // 三级：all 或具体日期
+  // 活动配置页数据缓存：选项点击时局部重绘 #view-body，避免整页重渲染闪烁
+  cachedBanner: null,
+  // 活动标题草稿（仅点「保存」才写入）
+  titleDraft: {},
+};
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function imgSrc(src) { return src && (src.startsWith('data:') || src.startsWith('http') || src.startsWith('/')) ? src : ''; }
+function toast(msg, ok) {
+  // 编辑类操作成功后不再弹出提示框（ok=true 为各类「已保存/已删除/已添加」成功提示）
+  if (ok === true) return;
+  const el = document.createElement('div');
+  el.textContent = msg;
+  el.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);background:' + (ok ? '#16a34a' : '#e04f4f') + ';color:#fff;padding:10px 20px;border-radius:10px;font-size:13px;z-index:9999;box-shadow:0 4px 12px rgba(0,0,0,.15)';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2200);
+}
+
+// ================= 视图渲染 =================
+// mode: 'keep' 保持当前滚动位置（勾选、切换选项时使用，避免页面跳回顶部）；'top' 回到顶部（页面跳转时使用）
+function render(mode) {
+  const sy = window.scrollY;
+  const app = document.getElementById('app');
+  const views = {
+    bench: '工作台', acts: '活动管理', past: '往期活动', notice: '预约须知', admins: '管理员',
+  };
+  let body = '';
+  if (state.view === 'bench') body = viewBenchShell();
+  else if (state.view === 'acts') body = viewActsShell();
+  else if (state.view === 'actConfig') body = viewActConfigShell();
+  else if (state.view === 'actDetail') body = viewActDetailShell();
+  else if (state.view === 'past') body = viewPastShell();
+  else if (state.view === 'notice') body = viewNoticeShell();
+  else if (state.view === 'admins') body = viewAdminsShell();
+  const isSub = state.view === 'actConfig' || state.view === 'actDetail';
+  app.innerHTML =
+    '<div class="wrap">' +
+      (isSub ? '' : navHtml(views)) +
+      body +
+    '</div>';
+  // 渲染骨架后异步填充数据
+  const fillers = {
+    bench: viewBench, acts: viewActs, actConfig: viewActConfig, actDetail: viewActDetail,
+    past: viewPast, notice: viewNotice, admins: viewAdmins,
+  };
+  const host = document.getElementById('view-body');
+  const restoreScroll = () => {
+    if (mode === 'top') window.scrollTo(0, 0);
+    else window.scrollTo(0, sy);
+  };
+  restoreScroll();
+  if (host && fillers[state.view]) {
+    fillers[state.view]().then((html) => {
+      if (document.getElementById('view-body') === host) {
+        host.innerHTML = html;
+        restoreScroll(); // 异步填充后同样保持滚动位置，防止页面跳动
+      }
+    }).catch(() => {});
+  }
+}
+function navHtml(views) {
+  return '<div class="nav">' + Object.keys(views).map((k) =>
+    '<button class="nav-item ' + (state.view === k ? 'active' : '') + '" onclick="go(\'' + k + '\')">' + views[k] + '</button>'
+  ).join('') + '</div>';
+}
+// 视图历史栈：让小程序左上角返回键「返回上一层」而非直接退出 web-view 回到用户中心
+const viewStack = [{ view: 'bench', title: '快闪活动预约 · H5 管理端' }];
+let curTitle = '快闪活动预约 · H5 管理端';
+
+function go(view, bannerId) {
+  state.view = view;
+  if (bannerId !== undefined) state.bannerId = bannerId;
+  if (view === 'actConfig') resetCfg();
+  curTitle = '快闪活动预约 · H5 管理端'; // 离开详情页/配置页恢复默认标题
+  document.title = curTitle;
+  // 每进入一个新页面压一条历史；返回键由 popstate 统一处理回退
+  viewStack.push({ view: view, bannerId: state.bannerId, title: curTitle });
+  history.pushState({ feView: view }, '');
+  // 详情页/配置页的标题在各自异步加载完成后覆盖为活动名称
+  render('top');
+}
+
+// 进入子页面后把历史栈顶标题替换为活动名（胶囊同行显示）
+function setStackTitle(title) {
+  curTitle = title;
+  document.title = title;
+  if (viewStack.length) viewStack[viewStack.length - 1].title = title;
+}
+
+// 返回键：回到上一层视图；已在最顶层则退出 web-view（回到用户中心）
+window.addEventListener('popstate', function () {
+  if (viewStack.length > 1) {
+    viewStack.pop();
+    const top = viewStack[viewStack.length - 1];
+    state.view = top.view;
+    if (top.bannerId !== undefined) state.bannerId = top.bannerId;
+    curTitle = top.title || '快闪活动预约 · H5 管理端';
+    document.title = curTitle;
+    render('top');
+  } else {
+    // 已在管理端首页，交还给小程序：返回个人中心
+    try { if (window.wx && window.wx.miniProgram) window.wx.miniProgram.navigateBack(); } catch (e) {}
+  }
+});
+function resetCfg() {
+  state.cfg = { regionId: '', regionLabel: '', date: todayStr(), selected: {}, custom: '', capacity: '20', price: '' };
+  state.cfgTab = 'config';
+  state.cfgRegionFilter = 'all';
+  state.cfgDateFilter = 'all';
+}
+
+// ---------- 工作台 ----------
+function viewBenchShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewBench() {
+  const banners = await api('GET', '/api/banners/all');
+  const bookings = await api('GET', '/api/bookings');
+  const cards = banners.map((b) => {
+    const list = bookings.filter((bk) => bk.activityId === b.id);
+    const c = { total: list.length, booked: list.filter((x) => x.displayStatus === 'booked').length, checked: list.filter((x) => x.displayStatus === 'checked').length, canceled: list.filter((x) => x.displayStatus === 'canceled').length };
+    return '<div class="card bench-card" onclick="go(\'actDetail\', \'' + b.id + '\')">' +
+      '<div class="act-row">' +
+      '<div class="thumb">' + (imgSrc(b.image) ? '<img src="' + esc(b.image) + '" style="width:100%;height:100%;object-fit:cover">' : '无图') + '</div>' +
+      '<div class="act-info"><div class="act-title">' + esc(b.title) + '</div>' +
+      '<div class="stat-grid"><span class="stat-chip"><b>' + c.total + '</b>预约</span><span class="stat-chip s-booked"><b>' + c.booked + '</b>未核销</span><span class="stat-chip s-checked"><b>' + c.checked + '</b>已核销</span><span class="stat-chip s-canceled"><b>' + c.canceled + '</b>已取消</span></div></div>' +
+      '</div></div>';
+  }).join('');
+  return cards || '<div class="card"><div class="empty">暂无活动，请先在「活动管理」添加</div></div>';
+}
+
+// ---------- 活动预约详情（工作台下钻，带状态导航栏） ----------
+function viewActDetailShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewActDetail() {
+  const banners = await api('GET', '/api/banners/all');
+  const b = banners.find((x) => x.id === state.bannerId);
+  if (!b) return '<div class="card"><div class="empty">活动不存在</div></div>';
+  // 胶囊同行的导航栏只显示快闪活动名称
+  setStackTitle(b.title);
+  const all = (await api('GET', '/api/bookings')).filter((bk) => bk.activityId === b.id);
+  const counts = { total: all.length, booked: 0, checked: 0, canceled: 0 };
+  all.forEach((bk) => { if (counts[bk.displayStatus] !== undefined) counts[bk.displayStatus] += 1; });
+  const f = state.benchFilter;
+  const list = f === 'total' ? all : all.filter((bk) => bk.displayStatus === f);
+  const rows = list.map((bk) =>
+    '<div class="card"><div class="bk-top"><span class="bk-name">' + esc(bk.name) + '</span>' +
+    '<span class="tag tag-' + bk.displayStatus + '">' + STATUS_LABELS[bk.displayStatus] + '</span></div>' +
+    '<div class="bk-rows">' +
+    '<span class="bk-row">证件号：' + esc(bk.idNumber) + '</span>' +
+    '<span class="bk-row">地区：' + esc(bk.regionName) + ' · 时间：' + esc(bk.date) + ' ' + esc(bk.timeLabel) + '</span>' +
+    '<span class="bk-row">金额：¥' + bk.price + (bk.refunded ? ' · ' + (bk.canceled ? '已退款' : '已自动退款') + ' ¥' + bk.refundAmount : '') + '</span>' +
+    '</div>' +
+    (bk.displayStatus === 'booked' ? '<div style="margin-top:12px"><button class="btn btn-ghost btn-sm" onclick="doCheckIn(\'' + bk.id + '\')">核销</button></div>' : '') +
+    '</div>'
+  ).join('');
+  return '<div class="filter-nav">' + [['total', '已预约'], ['booked', '未核销'], ['checked', '已核销'], ['canceled', '已取消']].map((pair) => {
+      const k = pair[0];
+      return '<div class="filter-item ' + (f === k ? 'active' : '') + '" onclick="benchFilter(\'' + k + '\')"><b>' + counts[k] + '</b>' + pair[1] + '</div>';
+    }).join('') + '</div>' +
+    (rows || '<div class="card"><div class="empty">暂无相关预约</div></div>');
+}
+function benchFilter(k) { state.benchFilter = k; render(); }
+
+// ---------- 活动管理 ----------
+function viewActsShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewActs() {
+  const banners = await api('GET', '/api/banners/all');
+  const bookings = await api('GET', '/api/bookings');
+  const cards = banners.map((b) => {
+    const list = bookings.filter((bk) => bk.activityId === b.id);
+    const titleVal = state.titleDraft[b.id] !== undefined ? state.titleDraft[b.id] : b.title;
+    const dirty = state.titleDraft[b.id] !== undefined && state.titleDraft[b.id] !== b.title;
+    return '<div class="card">' +
+      '<div class="banner-prev">' + (imgSrc(b.image) ? '<img src="' + esc(b.image) + '" alt="活动图片">' : '') + '</div>' +
+      '<div class="act-edit-row"><input type="text" value="' + esc(titleVal) + '" onchange="setTitleDraft(\'' + b.id + '\', this.value)">' +
+      '<button class="btn ' + (dirty ? 'btn-primary' : 'btn-ghost') + ' btn-sm" onclick="saveTitle(\'' + b.id + '\')">保存标题</button>' +
+      '<button class="btn btn-danger" onclick="removeBanner(\'' + b.id + '\')">删除</button></div>' +
+      '<div class="act-meta-row"><label class="switch-label"><input type="checkbox" ' + (b.active ? 'checked' : '') + ' onchange="toggleActive(\'' + b.id + '\', this.checked)"> 启用</label>' +
+      '<span class="sub">地区 ' + b.regions.length + ' · 时段 ' + b.slots.length + ' 个 · 预约 ' + list.length + ' 单</span></div>' +
+      '<div class="act-config-row"><button class="btn btn-ghost btn-sm" onclick="go(\'actConfig\', \'' + b.id + '\')">配置预约 ›</button></div>' +
+      '</div>';
+  }).join('');
+  return cards +
+    '<div class="card"><input type="file" id="newBannerImg" accept="image/*" style="margin-bottom:12px">' +
+    '<input type="text" id="newBannerTitle" placeholder="活动标题，如：霓虹潮流快闪开业季" style="margin-bottom:12px">' +
+    '<button class="btn btn-primary" style="width:100%" onclick="addBanner()">+ 添加活动</button></div>';
+}
+function setTitleDraft(id, v) {
+  state.titleDraft[id] = v;
+  // 仅更新保存按钮高亮，不整体重渲染（避免输入框失焦）
+  render();
+}
+function saveTitle(id) {
+  const v = (state.titleDraft[id] !== undefined ? state.titleDraft[id] : '').trim();
+  if (!v) { toast('标题不能为空'); return; }
+  api('PUT', '/api/banners/' + id, { title: v }).then(() => {
+    delete state.titleDraft[id];
+    render();
+    toast('标题已保存', true);
+  }).catch(() => {});
+}
+function toggleActive(id, v) { api('PUT', '/api/banners/' + id, { active: v }).then(() => { render(); }).catch(() => {}); }
+function removeBanner(id) {
+  if (!confirm('将同时删除该活动的地区与时段配置，已产生的预约记录会保留，确定删除吗？')) return;
+  api('DELETE', '/api/banners/' + id).then(() => { render(); toast('已删除', true); }).catch(() => {});
+}
+function addBanner() {
+  const title = document.getElementById('newBannerTitle').value.trim();
+  if (!title) { toast('请填写活动标题'); return; }
+  const fileEl = document.getElementById('newBannerImg');
+  const finish = (img) => {
+    api('POST', '/api/banners', { image: img || '', title }).then(() => {
+      render();
+      toast('活动已添加', true);
+    }).catch(() => {});
+  };
+  if (fileEl.files && fileEl.files[0]) readFileAsDataUrl(fileEl.files[0], finish);
+  else finish('');
+}
+function readFileAsDataUrl(file, cb) {
+  const reader = new FileReader();
+  reader.onload = () => cb(reader.result);
+  reader.readAsDataURL(file);
+}
+
+// ---------- 活动配置（一级导航：配置 / 已配置；配置页点「保存配置」直接写入数据库） ----------
+function viewActConfigShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewActConfig() {
+  const banners = await api('GET', '/api/banners/all');
+  const b = banners.find((x) => x.id === state.bannerId);
+  if (!b) return '<div class="card"><div class="empty">活动不存在</div></div>';
+  state.cachedBanner = b;
+  // 胶囊同行的导航栏只显示活动名称
+  setStackTitle(b.title);
+  if (!state.cfg.regionId && b.regions.length) { state.cfg.regionId = b.regions[0].id; state.cfg.regionLabel = b.regions[0].name; }
+  return actConfigBody(b);
+}
+
+// 活动配置页整块内容（一级导航 + 当前 Tab 内容）
+function actConfigBody(b) {
+  // 一级导航：配置 / 已配置，一行两列平分
+  const tabs = '<div class="cfg-tabs">' +
+    '<div class="cfg-tab ' + (state.cfgTab === 'config' ? 'active' : '') + '" onclick="switchCfgTab(\'config\')">配置</div>' +
+    '<div class="cfg-tab ' + (state.cfgTab === 'done' ? 'active' : '') + '" onclick="switchCfgTab(\'done\')">已配置</div>' +
+    '</div>';
+  if (state.cfgTab === 'config') return tabs + cfgTabHtml(b);
+
+  // 二级 / 三级导航仅在「已配置」显示：二级按地点，三级按日期
+  const regionMap = {};
+  b.regions.forEach((r) => { regionMap[r.id] = r.name; });
+  // 只列出已配置时段的地点，避免空地点占导航位
+  const regionIds = [];
+  b.slots.forEach((s) => { if (regionIds.indexOf(s.regionId) === -1) regionIds.push(s.regionId); });
+  // 二级导航：全部 + 各地点
+  const regionNav = '<div class="seg-nav cfg-sub-nav">' +
+    [{ key: 'all', label: '全部' }].concat(regionIds.map((id) => ({ key: id, label: regionMap[id] || '未知地区' }))).map((it) =>
+      '<div class="seg-item ' + (state.cfgRegionFilter === it.key ? 'active' : '') + '" onclick="setCfgRegionFilter(\'' + esc(it.key) + '\')">' + esc(it.label) + '</div>'
+    ).join('') + '</div>';
+  // 三级导航：当前地点下已配置时段的日期（去重、升序）
+  const dateSet = [];
+  b.slots.forEach((s) => {
+    if (state.cfgRegionFilter !== 'all' && s.regionId !== state.cfgRegionFilter) return;
+    if (dateSet.indexOf(s.date) === -1) dateSet.push(s.date);
+  });
+  dateSet.sort();
+  const dateNav = '<div class="seg-nav cfg-date-nav">' + dateSet.map((d) =>
+    '<div class="seg-item ' + (state.cfgDateFilter === d ? 'active' : '') + '" onclick="setCfgDateFilter(\'' + esc(d) + '\')">' + esc(d) + '</div>'
+  ).join('') + '</div>';
+  return tabs + regionNav + dateNav + cfgDoneHtml(b, todayStr());
+}
+
+// 局部刷新：只重绘 #view-body 内容块，不重渲染整页、不重新请求（消除每次点选时的页面闪烁）
+function updateActConfig(scrollTop) {
+  const host = document.getElementById('view-body');
+  if (!host || !state.cachedBanner || state.view !== 'actConfig') { render(); return; }
+  const sy = window.scrollY;
+  host.innerHTML = actConfigBody(state.cachedBanner);
+  window.scrollTo(0, scrollTop === 'top' ? 0 : sy);
+}
+// 写操作成功后：重新拉取数据更新缓存并局部刷新
+function reloadActConfig() {
+  return api('GET', '/api/banners/all').then((banners) => {
+    const b = banners.find((x) => x.id === state.bannerId);
+    if (b) state.cachedBanner = b;
+    updateActConfig();
+  });
+}
+
+// 「配置」Tab：地区管理 + 选择地区与时间段（点「保存配置」直接写入数据库）
+function cfgTabHtml(b) {
+  const cfg = state.cfg;
+  const regionCells = b.regions.map((r) =>
+    '<div class="cell del-wrap"><span>' + esc(r.name) + '</span><span class="del" onclick="removeRegion(\'' + r.id + '\')">×</span></div>'
+  ).join('');
+  const selCount = Object.keys(cfg.selected).length + ((cfg.custom || '').trim() ? 1 : 0);
+  return '<div class="card"><div class="card-title">本活动地区</div>' +
+    '<div class="grid2">' + (regionCells || '<span class="sub">暂无地区，请先添加</span>') + '</div>' +
+    '<div style="display:flex;gap:10px"><input type="text" id="newRegion" placeholder="新增地区名称"><button class="btn btn-primary btn-sm" style="flex-shrink:0;width:110px" onclick="addRegion()">添加</button></div></div>' +
+
+    '<div class="card"><div class="card-title">选择地区与时间段</div>' +
+    '<div class="form-item"><span class="form-label">地区（点选）</span><div class="grid2">' +
+    (b.regions.map((r) => '<div class="cell ' + (cfg.regionId === r.id ? 'active' : '') + '" onclick="pickRegion(\'' + r.id + '\', \'' + esc(r.name) + '\')">' + esc(r.name) + '</div>').join('') || '<span class="sub">请先添加地区</span>') +
+    '</div></div>' +
+    '<div class="form-item"><span class="form-label">日期</span><input type="date" value="' + cfg.date + '" onchange="state.cfg.date=this.value"></div>' +
+    '<div class="form-item"><span class="form-label">时间段（点选，可多选）</span><div class="grid2">' +
+    TIME_PRESETS.map((t) => '<div class="cell ' + (cfg.selected[t] ? 'active' : '') + '" onclick="toggleTime(\'' + t + '\')">' + t + '</div>').join('') +
+    '</div><input type="text" placeholder="或自定义时间段，如 09:30-10:30（可选）" value="' + esc(cfg.custom) + '" onchange="state.cfg.custom=this.value"></div>' +
+    '<div class="form-two"><div class="form-item form-half"><span class="form-label">预约位数</span><input type="number" value="' + esc(cfg.capacity) + '" onchange="state.cfg.capacity=this.value"></div>' +
+    '<div class="form-item form-half"><span class="form-label">价格（元）</span><input type="text" placeholder="如 68" value="' + esc(cfg.price) + '" onchange="state.cfg.price=this.value"></div></div>' +
+    '<button class="btn btn-primary" style="width:100%" onclick="saveConfigSlots()">保存配置（' + selCount + ' 个时段）</button>' +
+    '<div class="hint" style="text-align:center">点选地区与时间段后，点「保存配置」写入数据库</div></div>';
+}
+
+// 「已配置」Tab：按二级地点 + 三级日期筛选后，时段一行两列排布
+function cfgDoneHtml(b, today) {
+  const regionMap = {};
+  b.regions.forEach((r) => { regionMap[r.id] = r.name; });
+  const slots = b.slots.slice().sort((x, y) => (x.date + x.timeLabel > y.date + y.timeLabel ? 1 : -1))
+    .map((s) => Object.assign({}, s, { regionName: regionMap[s.regionId] || '未知地区', remaining: s.capacity - s.booked, past: s.date < today }));
+  // 二级：地点筛选；三级：日期筛选
+  let filtered = slots;
+  if (state.cfgRegionFilter !== 'all') filtered = filtered.filter((s) => s.regionId === state.cfgRegionFilter);
+  if (state.cfgDateFilter !== 'all') filtered = filtered.filter((s) => s.date === state.cfgDateFilter);
+  // 未选具体日期时按日期分组展示；已选日期则直接铺排
+  const showRegion = state.cfgRegionFilter === 'all';
+  const showDate = state.cfgDateFilter === 'all';
+  let body;
+  if (showDate) {
+    const dateKeys = [];
+    const byDate = {};
+    filtered.forEach((s) => {
+      if (!byDate[s.date]) { byDate[s.date] = []; dateKeys.push(s.date); }
+      byDate[s.date].push(s);
+    });
+    body = dateKeys.map((d) =>
+      '<div class="group-head"><span class="group-region">' + esc(d) + (byDate[d][0].past ? '（已结束）' : '') + '</span><span class="sub">' + byDate[d].length + ' 个时段</span></div>' +
+      '<div class="slot-grid">' + byDate[d].map((s) => slotCardHtml(s, showRegion)).join('') + '</div>'
+    ).join('');
+  } else {
+    body = '<div class="slot-grid">' + filtered.map((s) => slotCardHtml(s, showRegion)).join('') + '</div>';
+  }
+  return '<div class="card">' + (body || '<div class="empty">当前筛选暂无时段，去「配置」页添加</div>') + '</div>';
+}
+
+// 单个时段卡片（一行两列网格中的一格）
+function slotCardHtml(s, showRegion) {
+  return '<div class="slot-card ' + (s.past ? 'past' : '') + '">' +
+    '<div class="slot-card-top">' +
+      '<span class="slot-card-time">' + esc(s.timeLabel) + '</span>' +
+      '<button class="link-btn danger slot-card-del" onclick="removeSlot(\'' + s.id + '\')">删除</button>' +
+    '</div>' +
+    (showRegion ? '<div class="slot-card-region">' + esc(s.regionName) + ' · ' + esc(s.date) + '</div>' : '') +
+    '<div class="slot-card-meta">剩余 ' + s.remaining + '/' + s.capacity + ' 位 · ¥' + s.price + '</div>' +
+    (s.past ? '<div class="slot-card-past">已结束</div>' : '') +
+    '</div>';
+}
+function switchCfgTab(tab) { state.cfgTab = tab; updateActConfig('top'); }
+// 二级切换地点：重置三级日期，并局部刷新导航与列表
+function setCfgRegionFilter(key) { state.cfgRegionFilter = key; state.cfgDateFilter = 'all'; updateActConfig(); }
+// 三级切换日期
+function setCfgDateFilter(key) { state.cfgDateFilter = key; updateActConfig(); }
+function pickRegion(id, label) { state.cfg.regionId = id; state.cfg.regionLabel = label || ''; updateActConfig(); }
+function toggleTime(t) { if (state.cfg.selected[t]) delete state.cfg.selected[t]; else state.cfg.selected[t] = true; updateActConfig(); }
+
+// ---------- 直接保存：点按钮即写入数据库 ----------
+function addRegion() {
+  const el = document.getElementById('newRegion');
+  const name = (el.value || '').trim();
+  if (!name) { toast('请填写地区名称'); return; }
+  api('POST', '/api/banners/' + state.bannerId + '/regions', { name }).then(() => {
+    toast('地区已添加', true);
+    reloadActConfig();
+  }).catch(() => {});
+}
+function removeRegion(id) {
+  if (!confirm('将同时删除该地区下全部时段，确定删除吗？')) return;
+  api('DELETE', '/api/banners/' + state.bannerId + '/regions/' + id).then(() => {
+    if (state.cfgRegionFilter === id) { state.cfgRegionFilter = 'all'; state.cfgDateFilter = 'all'; }
+    if (state.cfg.regionId === id) { state.cfg.regionId = ''; state.cfg.regionLabel = ''; }
+    toast('地区已删除', true);
+    reloadActConfig();
+  }).catch(() => {});
+}
+// 保存配置：把当前勾选的地区 + 时间段直接写入数据库
+function saveConfigSlots() {
+  const cfg = state.cfg;
+  const timeLabels = Object.keys(cfg.selected);
+  const custom = (cfg.custom || '').trim();
+  if (custom) timeLabels.push(custom);
+  if (!cfg.regionId) { toast('请先点选地区'); return; }
+  if (timeLabels.length === 0) { toast('请点选时间段（可多选）'); return; }
+  const capacity = Number(cfg.capacity);
+  const price = Number(cfg.price);
+  if (!isFinite(capacity) || capacity <= 0) { toast('预约位数必须为正整数'); return; }
+  if (!isFinite(price) || price < 0) { toast('价格格式不正确'); return; }
+  api('POST', '/api/banners/' + state.bannerId + '/slots', {
+    regionId: cfg.regionId, date: cfg.date, timeLabels, capacity: Math.floor(capacity), price: Math.round(price * 100) / 100,
+  }).then((r) => {
+    cfg.selected = {};
+    cfg.custom = '';
+    toast('已保存 ' + r.created + ' 个时段', true);
+    reloadActConfig();
+  }).catch(() => {});
+}
+function removeSlot(id) {
+  if (!confirm('已产生的预约记录会保留，确定删除该时段吗？')) return;
+  api('DELETE', '/api/banners/' + state.bannerId + '/slots/' + id).then(() => {
+    toast('时段已删除', true);
+    reloadActConfig();
+  }).catch(() => {});
+}
+
+// ---------- 往期活动 ----------
+function viewPastShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewPast() {
+  const events = await api('GET', '/api/past-events');
+  const rows = events.map((p) =>
+    '<div class="card"><div class="act-row">' +
+    '<div class="thumb">' + (imgSrc(p.image) ? '<img src="' + esc(p.image) + '" style="width:100%;height:100%;object-fit:cover">' : '无图') + '</div>' +
+    '<div class="act-info"><div class="act-title">' + esc(p.name) + '</div><div class="sub">' + esc(p.startDate) + ' ~ ' + esc(p.endDate) + '</div></div>' +
+    '<button class="btn btn-danger" onclick="removePast(\'' + p.id + '\')">删除</button></div></div>'
+  ).join('');
+  return (rows || '<div class="card"><div class="empty">暂无往期活动</div></div>') +
+    '<div class="card"><div class="card-title">添加往期活动</div>' +
+    '<div class="form-item"><span class="form-label">活动图片</span><input type="file" id="pastImg" accept="image/*"></div>' +
+    '<div class="form-item"><span class="form-label">活动名称</span><input type="text" id="pastName" placeholder="如：暖光咖啡快闪店"></div>' +
+    '<div class="form-two"><div class="form-item form-half"><span class="form-label">开始日期</span><input type="date" id="pastStart" value="' + todayStr() + '"></div>' +
+    '<div class="form-item form-half"><span class="form-label">结束日期</span><input type="date" id="pastEnd" value="' + todayStr() + '"></div></div>' +
+    '<button class="btn btn-primary" style="width:100%" onclick="addPast()">+ 添加往期活动</button></div>';
+}
+function addPast() {
+  const name = document.getElementById('pastName').value.trim();
+  if (!name) { toast('请填写活动名称'); return; }
+  const start = document.getElementById('pastStart').value;
+  const end = document.getElementById('pastEnd').value;
+  if (!start || !end || end < start) { toast('结束日期不能早于开始日期'); return; }
+  const fileEl = document.getElementById('pastImg');
+  const finish = (img) => {
+    api('POST', '/api/past-events', { image: img || '', name, startDate: start, endDate: end }).then(() => {
+      render();
+      toast('已添加', true);
+    }).catch(() => {});
+  };
+  if (fileEl.files && fileEl.files[0]) readFileAsDataUrl(fileEl.files[0], finish);
+  else finish('');
+}
+function removePast(id) {
+  if (!confirm('确定删除该往期活动吗？')) return;
+  api('DELETE', '/api/past-events/' + id).then(() => { render(); toast('已删除', true); }).catch(() => {});
+}
+
+// ---------- 预约订单 ----------
+function doCheckIn(id) {
+  if (!confirm('确认核销该预约吗？')) return;
+  api('POST', '/api/bookings/' + id + '/checkin').then((bk) => {
+    render();
+    toast('核销成功', true);
+  }).catch(() => {});
+}
+// ---------- 预约须知 ----------
+function viewNoticeShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewNotice() {
+  const notice = await api('GET', '/api/notice');
+  const rows = notice.questions.map((q, i) =>
+    '<div class="qa-item ' + (i === 0 ? 'first' : '') + '"><div class="row-between"><div class="qa-q">Q：' + esc(q.title) + '</div>' +
+    '<button class="link-btn danger" onclick="removeQuestion(\'' + q.id + '\')">删除</button></div>' +
+    '<div class="qa-a">' + esc(q.answer) + '</div></div>'
+  ).join('');
+  return '<div class="card"><div class="card-title">须知说明</div>' +
+    '<textarea id="noticeIntro" placeholder="填写用户预约前需要阅读的须知说明">' + esc(notice.intro) + '</textarea>' +
+    '<button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="saveIntro()">保存说明</button></div>' +
+    '<div class="card"><div class="card-title">须知问答（' + notice.questions.length + '）</div>' +
+    (rows || '<div class="empty">暂无问答，请在下方添加</div>') + '</div>' +
+    '<div class="card"><div class="card-title">添加问答</div>' +
+    '<div class="form-item"><span class="form-label">问题</span><input type="text" id="newQTitle" placeholder="如：入场时需要出示什么凭证？"></div>' +
+    '<div class="form-item"><span class="form-label">答案</span><input type="text" id="newQAnswer" placeholder="如：凭预约成功的唯一二维码核销入场"></div>' +
+    '<button class="btn btn-primary" style="width:100%" onclick="addQuestion()">添加问答</button></div>';
+}
+function saveIntro() {
+  const intro = document.getElementById('noticeIntro').value;
+  api('POST', '/api/notice', { intro }).then(() => toast('须知说明已保存', true)).catch(() => {});
+}
+function addQuestion() {
+  const title = document.getElementById('newQTitle').value.trim();
+  const answer = document.getElementById('newQAnswer').value.trim();
+  if (!title) { toast('请填写问题'); return; }
+  if (!answer) { toast('请填写答案'); return; }
+  api('GET', '/api/notice').then((notice) => {
+    notice.questions.push({ id: 'nq_' + Date.now().toString(36), title, answer });
+    return api('POST', '/api/notice', { questions: notice.questions });
+  }).then(() => {
+    render();
+    toast('问答已添加', true);
+  }).catch(() => {});
+}
+function removeQuestion(id) {
+  api('GET', '/api/notice').then((notice) => {
+    notice.questions = notice.questions.filter((q) => q.id !== id);
+    return api('POST', '/api/notice', { questions: notice.questions });
+  }).then(() => {
+    render();
+    toast('已删除', true);
+  }).catch(() => {});
+}
+
+// ---------- 管理员（绑定微信号：把注册用户设为管理员） ----------
+function viewAdminsShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewAdmins() {
+  const users = await api('GET', '/api/admin/users');
+  const rows = users.map((u) =>
+    '<div class="card"><div class="act-row">' +
+    '<div class="thumb" style="border-radius:50%">' + (imgSrc(u.avatar) ? '<img src="' + esc(u.avatar) + '" style="width:100%;height:100%;object-fit:cover">' : '无头像') + '</div>' +
+    '<div class="act-info"><div class="act-title">' + esc(u.nickname) +
+    (u.isAdmin ? '<span class="tag tag-checked" style="margin-left:8px">管理员</span>' : '') + '</div>' +
+    '<div class="sub">' + esc(u.userId) + '</div></div>' +
+    '<button class="btn ' + (u.isAdmin ? 'btn-danger' : 'btn-ghost') + ' btn-sm" style="flex-shrink:0" onclick="toggleAdmin(\'' + esc(u.userId) + '\', ' + (!u.isAdmin) + ')">' +
+    (u.isAdmin ? '取消管理员' : '设为管理员') + '</button>' +
+    '</div></div>'
+  ).join('');
+  return rows || '<div class="card"><div class="empty">暂无用户：用户在小程序端一键登录后会出现在这里</div></div>';
+}
+function toggleAdmin(userId, v) {
+  api('POST', '/api/admin/users/set-admin', { userId: userId, isAdmin: v }).then(() => {
+    render();
+    toast(v ? '已设为管理员' : '已取消管理员', true);
+  }).catch(() => {});
+}
+
+// 用 replaceState 锚定初始历史条目（不新增历史），与 viewStack 的基准一一对应
+history.replaceState({ feView: 'bench' }, '');
+render();
+</script>
+</body>
+</html>

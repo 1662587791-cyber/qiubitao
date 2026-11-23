@@ -1,0 +1,64 @@
+.page {
+  padding: 32rpx 36rpx 60rpx;
+  box-sizing: border-box;
+}
+
+.service-hero {
+  text-align: center;
+  padding: 48rpx 36rpx;
+}
+
+.hero-title {
+  display: block;
+  font-size: 40rpx;
+  font-weight: 800;
+  color: #1f2329;
+}
+
+.hero-sub {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+.contact-btn {
+  margin-top: 32rpx;
+  background: #ff6b35;
+  color: #ffffff;
+  border-radius: 44rpx;
+  font-size: 30rpx;
+  font-weight: 600;
+  line-height: 88rpx;
+}
+
+.phone-btn {
+  margin-top: 24rpx;
+}
+
+.contact-tip {
+  display: block;
+  margin-top: 24rpx;
+  font-size: 24rpx;
+  color: #9aa0a6;
+  line-height: 1.6;
+}
+
+.faq-card {
+  padding: 28rpx;
+}
+
+.faq-q {
+  display: block;
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #1f2329;
+}
+
+.faq-a {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  color: #6b7280;
+  line-height: 1.6;
+}

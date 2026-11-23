@@ -1,0 +1,38 @@
+﻿# Node.js dependencies
+node_modules/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# WeChat local private configuration
+project.private.config.json
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary files
+.trash-*/
+*.tmp
+
+# Local editor and AI tool configuration
+.vscode/
+.idea/
+.workbuddy/
+
+# Local databases (review before committing)
+*.sqlite
+*.sqlite3
+*.db
+
+# Server private configuration
+server/config.json
+server/data/
+server/uploads/

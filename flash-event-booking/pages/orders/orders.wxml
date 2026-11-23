@@ -1,0 +1,62 @@
+<view class="page">
+  <!-- 状态导航栏：已预约 / 已核销 / 已取消（含超时过期与主动取消） -->
+  <view class="filter-bar">
+    <view
+      wx:for="{{filters}}"
+      wx:key="key"
+      class="filter-item {{activeFilter === item.key ? 'filter-active' : ''}}"
+      data-key="{{item.key}}"
+      bindtap="onFilterTap"
+    >
+      <text class="filter-num">{{counts[item.key]}}</text>
+      <text class="filter-label">{{item.label}}</text>
+    </view>
+  </view>
+  <!-- 未登录提示 -->
+  <view class="empty" wx:if="{{loaded && !user}}">
+    <text>请先登录后查看预约订单</text>
+    <button class="btn-primary empty-btn" bindtap="goProfile">去个人中心登录</button>
+  </view>
+
+  <!-- 预约列表 -->
+  <block wx:if="{{loaded && user}}">
+    <view class="booking-card" wx:for="{{filteredBookings}}" wx:key="id">
+      <view class="booking-top">
+        <text class="booking-region">{{item.activityTitle}} · {{item.regionName}}</text>
+        <text class="tag tag-{{item.displayStatus}}">{{item.displayStatus === 'booked' ? '已预约' : item.displayStatus === 'checked' ? '已核销' : '已取消'}}</text>
+      </view>
+      <view class="booking-detail">
+        <text class="booking-line">{{item.date}} · {{item.timeLabel}}</text>
+        <text class="booking-price">¥{{item.price}}</text>
+      </view>
+      <text class="booking-name">实名：{{item.name}}</text>
+      <text class="booking-refund" wx:if="{{item.refunded}}">{{item.canceled ? '已退款' : '已自动退款'}} ¥{{item.refundAmount}}</text>
+      <view class="booking-actions" wx:if="{{item.displayStatus === 'booked'}}">
+        <button class="action-btn btn-qr" data-id="{{item.id}}" bindtap="onShowQr">出示二维码凭证</button>
+        <button class="btn-cancel action-btn" wx:if="{{item.canCancel}}" data-id="{{item.id}}" bindtap="onCancelTap">取消预约</button>
+      </view>
+    </view>
+    <view class="empty" wx:if="{{filteredBookings.length === 0}}">
+    </view>
+  </block>
+
+  <!-- 二维码凭证弹窗 -->
+  <view class="mask" wx:if="{{showQr}}" catchtap="closeQr">
+    <view class="popup popup-center" catchtap="noop">
+      <text class="popup-title">入场凭证</text>
+      <view class="pay-summary" wx:if="{{qrBooking}}">
+        <view class="pay-row"><text class="pay-key">活动</text><text class="pay-val">{{qrBooking.activityTitle}}</text></view>
+        <view class="pay-row"><text class="pay-key">地区</text><text class="pay-val">{{qrBooking.regionName}}</text></view>
+        <view class="pay-row"><text class="pay-key">时间</text><text class="pay-val">{{qrBooking.date}} {{qrBooking.timeLabel}}</text></view>
+        <view class="pay-row"><text class="pay-key">实名</text><text class="pay-val">{{qrBooking.name}}</text></view>
+      </view>
+      <view class="qr-wrap">
+        <canvas type="2d" id="qrCanvasOrders" class="qr-canvas"></canvas>
+      </view>
+      <view class="code-box" wx:if="{{qrBooking}}">
+        <text class="code-value" bindtap="copyCode" user-select>{{qrBooking.qrPayload}}</text>
+      </view>
+      <text class="qr-tip">入场唯一凭证 · 请在预约时段内到场出示供管理员扫码核销，未在预约时间内核销的票款将自动退回</text>
+    </view>
+  </view>
+</view>

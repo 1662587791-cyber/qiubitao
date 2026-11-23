@@ -1,0 +1,114 @@
+<view class="page">
+  <view class="event-head">
+    <view class="event-head-row">
+      <text class="event-title">{{bannerTitle}}</text>
+      <view class="notice-link" bindtap="goNotice">须知</view>
+    </view>
+  </view>
+
+  <!-- 地区 / 日期：两列，标题在上，内容横向滑动选择 -->
+  <view class="card">
+    <view class="pick-cols">
+      <view class="pick-col">
+        <text class="form-label">选择地区</text>
+        <scroll-view class="chip-scroll" scroll-x>
+          <view
+            wx:for="{{regions}}"
+            wx:key="id"
+            class="pick-chip {{regionIndex === index ? 'pick-chip-active' : ''}}"
+            data-index="{{index}}"
+            bindtap="onRegionChipTap"
+          >{{item.name}}</view>
+          <text class="pick-empty" wx:if="{{regions.length === 0}}">暂无可约地区</text>
+        </scroll-view>
+      </view>
+      <view class="pick-col">
+        <text class="form-label">选择日期</text>
+        <scroll-view class="chip-scroll" scroll-x>
+          <view
+            wx:for="{{dates}}"
+            wx:key="*this"
+            class="pick-chip {{dateIndex === index ? 'pick-chip-active' : ''}} {{dateFlags[index] ? 'pick-chip-disabled' : ''}}"
+            data-index="{{index}}"
+            bindtap="onDateChipTap"
+          >{{item}}</view>
+          <text class="pick-empty" wx:if="{{dates.length === 0}}">暂无可约日期</text>
+        </scroll-view>
+      </view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">时间段</text>
+    </view>
+    <view class="slot-grid">
+      <view
+        wx:for="{{slots}}"
+        wx:key="id"
+        class="slot {{selectedSlotId === item.id ? 'slot-selected' : ''}} {{item.full ? 'slot-full' : ''}} {{item.ended ? 'slot-ended' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onSlotTap"
+      >
+        <text class="slot-time">{{item.timeLabel}}</text>
+        <text class="slot-left slot-full-text" wx:if="{{item.ended}}">已结束</text>
+        <text class="slot-left slot-full-text" wx:elif="{{item.full}}">已约满</text>
+        <text class="slot-left" wx:else>剩余 {{item.remaining}} 位</text>
+      </view>
+    </view>
+    <view class="empty" wx:if="{{slots.length === 0}}">该日期暂无可约时间段</view>
+  </view>
+
+  <view class="footer-bar">
+    <button class="btn-primary footer-btn" bindtap="onBookTap">立即预约</button>
+  </view>
+
+  <!-- 实名信息弹窗 -->
+  <view class="mask" wx:if="{{showRealname}}" catchtap="closeRealname">
+    <view class="popup" catchtap="noop">
+      <text class="popup-title realname-title">实名信息登记</text>
+      <view class="realname-notice">
+        <text>根据活动安全管理要求，预约需完成实名登记。本活动仅限年满 18 周岁人士预约，请如实填写姓名与本人身份证号，到场核销时需出示原件核对。</text>
+      </view>
+      <view class="form-item">
+        <text class="form-label">姓名</text>
+        <input class="form-input" placeholder="请输入本人姓名（至少两位汉字）" value="{{realnameName}}" bindinput="onNameInput" />
+      </view>
+      <view class="form-item">
+        <text class="form-label">身份证号</text>
+        <input class="form-input" placeholder="请输入 18 位身份证号" value="{{realnameId}}" bindinput="onIdInput" />
+      </view>
+      <button class="btn-primary realname-confirm" bindtap="onRealnameConfirm">确认信息</button>
+    </view>
+  </view>
+
+  <!-- 支付弹窗（价格仅在支付时展示） -->
+  <view class="mask" wx:if="{{showPay}}" catchtap="closePay">
+    <view class="popup" catchtap="noop">
+      <text class="popup-title">确认支付</text>
+      <view class="pay-summary">
+        <view class="pay-row"><text class="pay-key">活动</text><text class="pay-val">{{bannerTitle}}</text></view>
+        <view class="pay-row"><text class="pay-key">地区</text><text class="pay-val">{{regionNames[regionIndex]}}</text></view>
+        <view class="pay-row"><text class="pay-key">时间</text><text class="pay-val">{{dates[dateIndex]}} {{selectedSlot.timeLabel}}</text></view>
+        <view class="pay-row pay-total"><text class="pay-key">金额</text><text class="pay-val pay-price">¥{{selectedSlot.price}}</text></view>
+      </view>
+      <button class="btn-primary pay-confirm" disabled="{{paying}}" bindtap="onPayConfirm">{{paying ? '支付中…' : '微信支付'}}</button>
+    </view>
+  </view>
+
+  <!-- 预约成功：展示唯一核销二维码（点击弹窗外任意处关闭） -->
+  <view class="mask mask-center" wx:if="{{showSuccess}}" catchtap="closeSuccess">
+    <view class="popup popup-center" catchtap="noop">
+      <text class="popup-title">预约成功</text>
+      <view class="pay-summary" wx:if="{{successBooking}}">
+        <view class="pay-row"><text class="pay-key">地区</text><text class="pay-val">{{successBooking.regionName}}</text></view>
+        <view class="pay-row"><text class="pay-key">时间</text><text class="pay-val">{{successBooking.date}} {{successBooking.timeLabel}}</text></view>
+        <view class="pay-row"><text class="pay-key">金额</text><text class="pay-val">¥{{successBooking.price}}</text></view>
+      </view>
+      <view class="qr-wrap">
+        <canvas type="2d" id="qrCanvas" class="qr-canvas"></canvas>
+      </view>
+      <text class="qr-tip">入场唯一凭证 · 请在预约时段内到场出示供管理员扫码核销，未在预约时间内核销的票款将自动退回</text>
+    </view>
+  </view>
+</view>

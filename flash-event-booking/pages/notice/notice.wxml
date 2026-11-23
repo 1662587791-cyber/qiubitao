@@ -1,0 +1,16 @@
+<view class="page">
+  <!-- 问答展示（后台可配置） -->
+  <view class="card" wx:if="{{questions.length > 0}}">
+    <view class="qa-item" wx:for="{{questions}}" wx:key="id">
+      <view class="qa-row">
+        <text class="qa-badge qa-badge-q">Q</text>
+        <text class="qa-title">{{item.title}}</text>
+      </view>
+      <text class="qa-answer">{{item.answer}}</text>
+    </view>
+  </view>
+
+  <view class="card" wx:else>
+    <view class="empty">管理员尚未配置须知问答</view>
+  </view>
+</view>

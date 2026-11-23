@@ -1,0 +1,55 @@
+.page {
+  padding: 32rpx 36rpx 60rpx;
+  box-sizing: border-box;
+}
+
+/* ---------- 问答展示 ---------- */
+.qa-item {
+  padding: 24rpx 0;
+  border-top: 2rpx solid #f0f1f2;
+}
+
+.qa-item:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.qa-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16rpx;
+}
+
+.qa-badge {
+  flex-shrink: 0;
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 12rpx;
+  font-size: 26rpx;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qa-badge-q {
+  background: #E7A0C4;
+  color: #ffffff;
+}
+
+.qa-title {
+  flex: 1;
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #1f2329;
+  line-height: 44rpx;
+}
+
+.qa-answer {
+  display: block;
+  margin-top: 12rpx;
+  padding-left: 60rpx;
+  font-size: 26rpx;
+  color: #6b7280;
+  line-height: 1.6;
+}

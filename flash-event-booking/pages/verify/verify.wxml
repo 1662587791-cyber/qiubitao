@@ -1,0 +1,33 @@
+<view class="page">
+  <!-- 扫码主入口 -->
+  <view class="hero">
+    <view class="scan-btn" bindtap="onScanTap">
+      <view class="scan-icon">
+        <view class="scan-corner tl"></view>
+        <view class="scan-corner tr"></view>
+        <view class="scan-corner bl"></view>
+        <view class="scan-corner br"></view>
+        <view class="scan-line"></view>
+      </view>
+      <text class="scan-text">扫描用户预约二维码</text>
+      <text class="scan-sub">用户在「预约订单」中出示二维码凭证</text>
+    </view>
+    <view class="manual" bindtap="onManualInput">
+      <text>二维码无法识别？手动输入核销</text>
+    </view>
+  </view>
+
+  <!-- 核销记录 -->
+  <view class="section-title" wx:if="{{results.length}}">本次核销记录（{{results.length}}）</view>
+  <view class="result-list">
+    <view class="result-item {{item.ok ? 'ok' : 'fail'}}" wx:for="{{results}}" wx:key="index">
+      <view class="result-head">
+        <text class="result-status">{{item.ok ? '核销成功' : '核销失败'}}</text>
+        <text class="result-time">{{item.time}}</text>
+      </view>
+      <view class="result-title" wx:if="{{item.title}}">{{item.title}}</view>
+      <view class="result-info" wx:if="{{item.info}}">{{item.info}}</view>
+      <view class="result-msg" wx:if="{{item.msg}}">{{item.msg}}</view>
+    </view>
+  </view>
+</view>

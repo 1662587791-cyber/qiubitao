@@ -1,0 +1,230 @@
+.page {
+  padding: 32rpx 36rpx 60rpx;
+  box-sizing: border-box;
+}
+
+/* ---------- 状态导航栏 ---------- */
+.filter-bar {
+  background: #ffffff;
+  border-radius: 24rpx;
+  display: flex;
+  padding: 24rpx 0;
+}
+
+.filter-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+}
+
+.filter-item + .filter-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12rpx;
+  bottom: 12rpx;
+  width: 1rpx;
+  background: #f0f1f2;
+}
+
+.filter-num {
+  font-size: 40rpx;
+  font-weight: 800;
+  color: #1f2329;
+}
+
+.filter-label {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+.filter-active .filter-num {
+  color: #D17FA5;
+}
+
+.filter-active .filter-label {
+  color: #D17FA5;
+  font-weight: 600;
+}
+
+/* ---------- 预约列表 ---------- */
+.booking-card {
+  background: #ffffff;
+  border: 2rpx solid #F4DDEC;
+  border-radius: 24rpx;
+  padding: 28rpx;
+  margin-top: 24rpx;
+}
+
+.booking-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.booking-region {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #1f2329;
+}
+
+.booking-detail {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: 16rpx;
+}
+
+.booking-line {
+  font-size: 26rpx;
+  color: #6b7280;
+}
+
+.booking-price {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #D17FA5;
+}
+
+.booking-name {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+.booking-refund {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  color: #1a9e6b;
+}
+
+/* 凭证 / 取消预约按钮行：单按钮占满，双按钮等分 */
+.booking-actions {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 24rpx;
+}
+
+.action-btn {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 26rpx;
+  height: 72rpx;
+  line-height: 72rpx;
+}
+
+/* 出示二维码凭证按钮：主题色实底 + 白字 */
+.btn-qr {
+  background: #E7A0C4;
+  color: #ffffff;
+}
+
+.btn-qr::after {
+  border: none;
+}
+
+.btn-cancel {
+  background: #f5f7fa;
+  color: #6b7280;
+  border-radius: 44rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+}
+
+.btn-cancel::after {
+  border: none;
+}
+
+/* ---------- 空状态 ---------- */
+.empty-btn {
+  margin: 24rpx auto 0;
+  width: 320rpx;
+  font-size: 28rpx;
+  background: #E7A0C4;
+}
+
+/* ---------- 二维码凭证弹窗（页面正中居中，点击弹窗外关闭） ---------- */
+.popup-center {
+  border-radius: 32rpx;
+  width: calc(100% - 80rpx);
+  align-self: center;
+  margin-bottom: 0;
+}
+
+.pay-summary {
+  background: #f5f7fa;
+  border-radius: 16rpx;
+  padding: 12rpx 24rpx;
+  margin-bottom: 24rpx;
+}
+
+.pay-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 12rpx 0;
+}
+
+.pay-key {
+  font-size: 26rpx;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+
+.pay-val {
+  font-size: 26rpx;
+  color: #1f2329;
+  font-weight: 500;
+  max-width: 420rpx;
+  text-align: right;
+}
+
+.qr-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 24rpx;
+}
+
+.qr-canvas {
+  width: 360rpx;
+  height: 360rpx;
+  border-radius: 16rpx;
+}
+
+/* 明文核销码：无外框，点击即一键复制 */
+.code-box {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 24rpx;
+}
+
+.code-value {
+  font-size: 28rpx;
+  color: #1f2329;
+  font-weight: 600;
+  word-break: break-all;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.qr-tip {
+  display: block;
+  text-align: center;
+  font-size: 24rpx;
+  color: #6b7280;
+  margin-bottom: 0;
+  line-height: 1.6;
+}
+
+/* 预约订单页覆盖全局橙色标签/主按钮为统一主题色（不影响其他页面） */
+.tag-booked {
+  background: #FCF0F6;
+  color: #D17FA5;
+}

@@ -1,0 +1,160 @@
+page {
+    min-height: 100%;
+    /* 全局白底：品牌背景图仅活动页/个人中心页级叠加；下拉回弹露白 */
+    background-color: #ffffff;
+
+
+
+
+
+    color: #1f2329;
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    font-size: 28rpx;
+    /* 全局统一文字行高，避免各页面 1.6 / 1.7 / 1.8 混用造成行距不一 */
+    line-height: 1.6;
+}
+
+/* ---------- 统一文字层级（全站共用，避免字号杂乱） ---------- */
+/* title-lg 页面主标题 40rpx / title-md 区块标题 32rpx / title-sm 卡片标题 30rpx
+   text-body 正文 28rpx / text-sub 次级 26rpx / text-aux 辅助 24rpx */
+.title-lg { display: block; font-size: 40rpx; font-weight: 800; color: #1f2329; }
+.title-md { display: block; font-size: 32rpx; font-weight: 700; color: #1f2329; }
+.title-sm { display: block; font-size: 30rpx; font-weight: 700; color: #1f2329; }
+.text-body { font-size: 28rpx; color: #1f2329; }
+.text-sub { font-size: 26rpx; color: #6b7280; }
+.text-aux { font-size: 24rpx; color: #9aa0a6; }
+
+
+button {
+    border-radius: 12rpx;
+    /* 统一按钮文字居中：修复部分按钮文字偏移、未在框内居中的问题 */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+/* ---------- 通用卡片 ---------- */
+.card {
+    background: #ffffff;
+    border-radius: 24rpx;
+    padding: 28rpx;
+    box-sizing: border-box;
+}
+
+.card + .card {
+    margin-top: 24rpx;
+}
+
+/* ---------- 通用主按钮 ---------- */
+.btn-primary {
+    background: #ff6b35;
+    color: #ffffff;
+    border-radius: 44rpx;
+    font-size: 30rpx;
+    font-weight: 600;
+    line-height: 88rpx;
+    height: 88rpx;
+}
+
+.btn-primary[disabled] {
+    background: #ffbd9e;
+    color: #ffffff;
+}
+
+.btn-ghost {
+    background: #fff1ea;
+    color: #ff6b35;
+    border-radius: 44rpx;
+    font-size: 30rpx;
+    font-weight: 600;
+    line-height: 88rpx;
+    height: 88rpx;
+}
+
+/* ---------- 通用弹层 ---------- */
+.mask {
+    position: fixed;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(15, 18, 25, 0.55);
+    z-index: 900;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+}
+
+.popup {
+    width: 100%;
+    background: #ffffff;
+    border-radius: 32rpx 32rpx 0 0;
+    padding: 32rpx 36rpx calc(32rpx + env(safe-area-inset-bottom));
+    box-sizing: border-box;
+    animation: slide-up 0.25s ease-out;
+}
+
+@keyframes slide-up {
+    from { transform: translateY(40rpx); opacity: 0.6; }
+    to { transform: translateY(0); opacity: 1; }
+}
+
+/* 弹窗内统一节奏：标题、说明、表单项、按钮之间一律 24rpx，
+   按钮本身不设 margin-top，避免出现 28/24/0 混用导致上下间距不同 */
+.popup-title {
+    font-size: 34rpx;
+    font-weight: 700;
+    color: #1f2329;
+    text-align: center;
+    line-height: 1.4;
+    margin-bottom: 24rpx;
+}
+
+/* ---------- 表单 ---------- */
+.form-item {
+    margin-bottom: 24rpx;
+}
+
+.form-label {
+    font-size: 26rpx;
+    color: #6b7280;
+    line-height: 1.4;
+    margin-bottom: 12rpx;
+    display: block;
+}
+
+.form-input {
+    background: #f5f7fa;
+    border-radius: 16rpx;
+    height: 88rpx;
+    padding: 0 24rpx;
+    font-size: 30rpx;
+    color: #1f2329;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+/* ---------- 状态标签 ---------- */
+.tag {
+    display: inline-block;
+    font-size: 24rpx;
+    line-height: 36rpx;
+    padding: 0 16rpx;
+    border-radius: 18rpx;
+}
+
+.tag-booked { background: #fff1ea; color: #ff6b35; }
+.tag-attended { background: #e8f7ee; color: #16a34a; }
+.tag-checked { background: #e8f7ee; color: #16a34a; }
+.tag-expired { background: #f3f4f6; color: #9aa0a6; }
+.tag-canceled { background: #f3f4f6; color: #9aa0a6; }
+
+/* ---------- 空态 ---------- */
+.empty {
+    text-align: center;
+    color: #9aa0a6;
+    font-size: 26rpx;
+    padding: 60rpx 0;
+}

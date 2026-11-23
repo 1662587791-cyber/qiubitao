@@ -1,0 +1,356 @@
+// 快闪活动预约系统 · 后端服务（零依赖，Node 原生 http）
+// 启动：node server/server.js  →  http://127.0.0.1:3000
+//   REST API：/api/*        小程序用户端与管理端 H5 共用同一 JSON 文件数据库
+//   管理端 H5：GET / 或 /admin/（托管 ../admin-h5 静态页面）
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const url = require('url');
+const store = require('./lib/store');
+
+// 微信登录配置（AppID/AppSecret），未配置密钥时 wx.login 降级为本地账号
+let WX_CONFIG = {};
+try {
+  WX_CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+} catch (e) {}
+
+// 用 code 换取 openid（微信 jscode2session 接口）
+function code2Session(code) {
+  return new Promise((resolve) => {
+    const appid = WX_CONFIG.wxAppId || '';
+    const secret = WX_CONFIG.wxAppSecret || '';
+    if (!appid || !secret) return resolve({ error: { code: 'NO_SECRET', message: '未配置微信 AppSecret' } });
+    const target =
+      'https://api.weixin.qq.com/sns/jscode2session?appid=' +
+      encodeURIComponent(appid) +
+      '&secret=' +
+      encodeURIComponent(secret) +
+      '&js_code=' +
+      encodeURIComponent(code) +
+      '&grant_type=authorization_code';
+    https
+      .get(target, (resp) => {
+        let raw = '';
+        resp.on('data', (c) => (raw += c));
+        resp.on('end', () => {
+          try {
+            const data = JSON.parse(raw);
+            if (data.errcode) {
+              return resolve({ error: { code: 'WX_' + data.errcode, message: data.errmsg || '微信登录失败' } });
+            }
+            if (!data.openid) return resolve({ error: { code: 'NO_OPENID', message: '未获取到微信身份标识' } });
+            return resolve({ data: data, error: null });
+          } catch (e) {
+            return resolve({ error: { code: 'WX_PARSE', message: '微信登录响应解析失败' } });
+          }
+        });
+      })
+      .on('error', () => resolve({ error: { code: 'WX_NETWORK', message: '连接微信服务器失败' } }));
+  });
+}
+
+const PORT = Number(process.env.PORT || 3000);
+const ADMIN_DIR = path.join(__dirname, '..', 'admin-h5');
+const UPLOAD_DIR = path.join(__dirname, 'uploads'); // 已落盘的活动/用户图片
+const APP_DIR = path.join(__dirname, '..', 'flash-event-booking'); // 兼容种子数据里的 /assets/images/* 路径
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+function send(res, status, body, contentType) {
+  let data;
+  if (Buffer.isBuffer(body)) data = body; // 二进制（图片等）直接发送，禁止字符串化
+  else if (typeof body === 'string') data = body;
+  else data = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': contentType || 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.end(data);
+}
+
+function ok(res, data) {
+  send(res, 200, { data, error: null });
+}
+
+function fail(res, error) {
+  send(res, 200, { data: null, error });
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 20 * 1024 * 1024) req.destroy(); // 20MB 上限（含 base64 图片）
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (e) {
+        resolve(null);
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
+// ---------- API 路由 ----------
+async function handleApi(req, res, pathname, query) {
+  const method = req.method;
+  const parts = pathname.split('/').filter(Boolean); // ['api', ...]
+  const body = method === 'POST' || method === 'PUT' ? await readBody(req) : {};
+  if (body === null) {
+    return fail(res, { code: 'INVALID_JSON', message: '请求体 JSON 解析失败' });
+  }
+
+  // 健康检查
+  if (pathname === '/api/ping') return ok(res, { pong: true, now: Date.now() });
+
+  // 管理员登录
+  if (pathname === '/api/admin/login' && method === 'POST') {
+    if (store.checkAdminPassword(body.password)) return ok(res, { unlocked: true });
+    return fail(res, { code: 'WRONG_PASSWORD', message: '管理员密码错误' });
+  }
+
+  // 管理员用户管理：用户列表（含管理员标识）与设置/取消管理员
+  if (pathname === '/api/admin/users' && method === 'GET') return ok(res, store.listUsers().data);
+  if (pathname === '/api/admin/users/set-admin' && method === 'POST') {
+    const result = store.setUserAdmin(body.userId, body.isAdmin);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 微信登录：code → openid → 稳定 userId（同一微信号跨设备数据互通）
+  if (pathname === '/api/auth/wxlogin' && method === 'POST') {
+    const code = String((body && body.code) || '').trim();
+    if (!code) return fail(res, { code: 'NO_CODE', message: '缺少微信登录 code' });
+    const session = await code2Session(code);
+    if (session.error) return fail(res, session.error);
+    const result = store.loginByWeChat({
+      openid: session.data.openid,
+      nickname: body.nickname,
+      avatar: body.avatar,
+      migrateUserId: body.migrateUserId,
+    });
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 用户（一键登录 / 编辑资料）
+  if (pathname === '/api/user' && method === 'POST') {
+    const result = store.upsertUser({
+      userId: body.userId,
+      nickname: body.nickname,
+      avatar: body.avatar,
+    });
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 用户查询：小程序根据 userId 获取资料与管理员标识（决定是否展示「后台管理」入口）
+  if (pathname === '/api/user' && method === 'GET') {
+    const user = store.getUser(query.get('userId') || '');
+    if (!user) return fail(res, { code: 'NOT_FOUND', message: '用户不存在' });
+    return ok(res, {
+      userId: user.userId,
+      nickname: user.nickname,
+      avatar: user.avatar || '',
+      isAdmin: !!user.isAdmin,
+    });
+  }
+
+  // 活动
+  if (pathname === '/api/banners' && method === 'GET') return ok(res, store.getBanners().data);
+  if (pathname === '/api/banners/all' && method === 'GET') return ok(res, store.getAllBanners().data);
+  if (pathname === '/api/banners' && method === 'POST') {
+    const result = store.addBanner(body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts.length === 3) {
+    const id = parts[2];
+    if (method === 'PUT') {
+      const result = store.updateBanner(id, body);
+      return result.error ? fail(res, result.error) : ok(res, result.data);
+    }
+    if (method === 'DELETE') {
+      const result = store.removeBanner(id);
+      return result.error ? fail(res, result.error) : ok(res, result.data);
+    }
+  }
+
+  // 活动地区
+  if (parts[1] === 'banners' && parts[3] === 'regions' && parts.length === 4 && method === 'POST') {
+    const result = store.addActivityRegion(parts[2], body.name);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'regions' && parts.length === 5 && method === 'DELETE') {
+    const result = store.removeActivityRegion(parts[2], parts[4]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 活动时段
+  if (parts[1] === 'banners' && parts[3] === 'slots' && parts.length === 4 && method === 'POST') {
+    // 支持批量：{ regionId, date, timeLabels: [], capacity, price } 或单条 { ..., timeLabel }
+    const payload = Object.assign({}, body);
+    if (!Array.isArray(payload.timeLabels) && payload.timeLabel) {
+      payload.timeLabels = [payload.timeLabel];
+    }
+    const result = store.addSlotBatch(parts[2], payload);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'slots' && parts.length === 5 && method === 'DELETE') {
+    const result = store.removeSlot(parts[2], parts[4]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'slots' && parts.length === 4 && method === 'DELETE') {
+    const result = store.clearActivitySlots(parts[2]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'dates' && method === 'GET') {
+    return ok(res, store.getActivityDates(parts[2], query.get('regionId') || '').data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'slots-by-date' && method === 'GET') {
+    return ok(res, store.getSlotsByRegionDate(parts[2], query.get('regionId') || '', query.get('date') || '').data);
+  }
+
+  // 预约
+  if (pathname === '/api/bookings' && method === 'GET') {
+    const userId = query.get('userId');
+    if (userId) return ok(res, store.getBookingsByUser(userId).data);
+    return ok(res, store.getAllBookings().data);
+  }
+  if (pathname === '/api/bookings' && method === 'POST') {
+    const result = store.createBooking(body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'bookings' && parts[3] === 'cancel' && method === 'POST') {
+    const result = store.cancelBooking(parts[2], body.userId);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'bookings' && parts[3] === 'checkin' && method === 'POST') {
+    const result = store.checkInBooking(parts[2]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (pathname === '/api/bookings/checkin-code' && method === 'POST') {
+    const result = store.checkInByCode(body.code);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 往期活动
+  if (pathname === '/api/past-events' && method === 'GET') return ok(res, store.getPastEvents().data);
+  if (pathname === '/api/past-events' && method === 'POST') {
+    const result = store.addPastEvent(body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'past-events' && parts.length === 3 && method === 'DELETE') {
+    const result = store.removePastEvent(parts[2]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 地址
+  if (pathname === '/api/addresses' && method === 'GET') return ok(res, store.getAddresses().data);
+  if (pathname === '/api/addresses' && method === 'POST') {
+    const result = store.saveAddress(body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'addresses' && parts.length === 3 && method === 'DELETE') {
+    const result = store.removeAddress(parts[2]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 预约须知
+  if (pathname === '/api/notice' && method === 'GET') return ok(res, store.getNotice().data);
+  if (pathname === '/api/notice' && method === 'POST') {
+    const result = store.saveNotice(body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  return fail(res, { code: 'NOT_FOUND', message: '接口不存在：' + method + ' ' + pathname });
+}
+
+// ---------- 静态文件（管理端 H5） ----------
+function serveStatic(res, filePath) {
+  fs.readFile(filePath, (err, buf) => {
+    if (err) {
+      send(res, 404, '<h1>404 Not Found</h1>', 'text/html; charset=utf-8');
+      return;
+    }
+    // Buffer 直接发送：toString('utf8') 会破坏二进制文件（图片损坏、尺寸膨胀）
+    send(res, 200, buf, MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream');
+  });
+}
+
+const server = http.createServer((req, res) => {
+  const parsed = url.parse(req.url, true);
+  // 连续斜杠归一（兼容 BASE 末尾带 / 导致的 //api/... 请求）
+  const pathname = decodeURIComponent(parsed.pathname).replace(/\/{2,}/g, '/');
+  const query = parsed.query instanceof URLSearchParams ? parsed.query : new URLSearchParams(parsed.query);
+
+  if (req.method === 'OPTIONS') {
+    send(res, 200, '');
+    return;
+  }
+
+  if (pathname.startsWith('/api/')) {
+    handleApi(req, res, pathname, query).catch((e) => {
+      fail(res, { code: 'SERVER_ERROR', message: e && e.message ? e.message : '服务内部错误' });
+    });
+    return;
+  }
+
+  // 根路径 → 管理端 H5
+  let staticPath;
+  if (pathname === '/' || pathname === '/admin' || pathname === '/admin/') {
+    staticPath = path.join(ADMIN_DIR, 'index.html');
+  } else if (pathname.startsWith('/admin/')) {
+    staticPath = path.join(ADMIN_DIR, pathname.slice('/admin/'.length));
+  } else if (pathname.startsWith('/uploads/')) {
+    staticPath = path.join(UPLOAD_DIR, pathname.slice('/uploads/'.length));
+  } else if (pathname.startsWith('/assets/')) {
+    staticPath = path.join(APP_DIR, pathname);
+  } else {
+    send(res, 404, '<h1>404 Not Found</h1><p>API 请访问 /api/*，管理端请访问 /</p>', 'text/html; charset=utf-8');
+    return;
+  }
+  // 防目录穿越
+  const allowedRoot = pathname.startsWith('/uploads/')
+    ? path.resolve(UPLOAD_DIR)
+    : pathname.startsWith('/assets/')
+      ? path.resolve(APP_DIR)
+      : path.resolve(ADMIN_DIR);
+  if (!path.resolve(staticPath).startsWith(allowedRoot)) {
+    send(res, 403, 'Forbidden', 'text/plain; charset=utf-8');
+    return;
+  }
+  serveStatic(res, staticPath);
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('===========================================');
+  console.log('  快闪活动预约系统 · 后端已启动');
+  console.log('  REST API   : http://127.0.0.1:' + PORT + '/api/ping');
+  console.log('  管理端 H5  : http://127.0.0.1:' + PORT + '/   （管理员密码 888888）');
+  console.log('  共用数据库 : server/data/db.json');
+  // 列出局域网地址：手机真机调试时小程序端需把 utils/store.js 的 BASE 改为此地址
+  const os = require('os');
+  const nets = os.networkInterfaces();
+  Object.keys(nets).forEach((name) => {
+    (nets[name] || []).forEach((net) => {
+      if (net.family === 'IPv4' && !net.internal) {
+        console.log('  局域网地址 : http://' + net.address + ':' + PORT + '/   （手机真机调试时小程序 BASE 用这个）');
+      }
+    });
+  });
+  console.log('===========================================');
+});

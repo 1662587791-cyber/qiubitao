@@ -1,0 +1,70 @@
+.page {
+  padding: 32rpx 36rpx 200rpx;
+  box-sizing: border-box;
+}
+
+.addr-card {
+  background: #ffffff;
+  border-radius: 24rpx;
+  padding: 28rpx;
+  margin-bottom: 16rpx;
+  display: flex;
+  align-items: center;
+}
+
+.addr-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.addr-line1 {
+  display: flex;
+  align-items: baseline;
+  gap: 20rpx;
+}
+
+.addr-name {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #1f2329;
+}
+
+.addr-phone {
+  font-size: 26rpx;
+  color: #9aa0a6;
+}
+
+.addr-detail {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 26rpx;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.addr-delete {
+  color: #D17FA5;
+  font-size: 26rpx;
+  padding: 8rpx 0 8rpx 24rpx;
+  flex-shrink: 0;
+}
+
+.footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #ffffff;
+  padding: 20rpx 36rpx calc(20rpx + env(safe-area-inset-bottom));
+  box-shadow: 0 -6rpx 24rpx rgba(31, 35, 41, 0.08);
+}
+
+/* 地址管理按钮使用主题色 */
+.footer .btn-primary {
+  background: #E7A0C4;
+}
+
+/* 弹窗内保存按钮同样使用主题色 */
+.popup .btn-primary {
+  background: #E7A0C4;
+}

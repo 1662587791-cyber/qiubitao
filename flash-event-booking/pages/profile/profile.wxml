@@ -1,0 +1,84 @@
+<!-- 顶部固定导航区：透明承载胶囊行，显示页面标题，背景图透出至状态栏 -->
+<view class="nav-bar" style="height:{{navPadTop}}px">
+  <text class="nav-title" style="top:{{logoTop}}px;height:{{logoHeight}}px;line-height:{{logoHeight}}px">个人中心</text>
+</view>
+
+<view class="page" style="padding-top:{{navPadTop + 16}}px">
+  <!-- 用户卡片：未登录一键登录，已登录点击编辑资料 -->
+  <view class="user-card" bindtap="onUserCardTap">
+    <image class="user-avatar" src="{{avatarSrc}}" mode="aspectFill" />
+    <view class="user-main">
+      <text class="user-name">{{displayNickname}}</text>
+    </view>
+    <text class="user-arrow" wx:if="{{!user}}">一键登录 ›</text>
+    <text class="user-arrow" wx:else>编辑资料 ›</text>
+  </view>
+
+  <!-- 三分栏：点击跳转预约订单页查看预约信息 -->
+  <view class="stat-card">
+    <view
+      wx:for="{{filters}}"
+      wx:key="key"
+      class="stat-item"
+      data-key="{{item.key}}"
+      bindtap="onFilterTap"
+    >
+      <text class="stat-num">{{counts[item.key]}}</text>
+      <text class="stat-label">{{item.label}} ›</text>
+    </view>
+  </view>
+
+  <!-- 悬浮客服：耳机图标（无文字），悬浮在微信胶囊正下方；点击直接打开微信客服对话 -->
+  <button
+    class="service-fab"
+    style="top:{{fabTop}}px;right:{{fabRight}}px"
+    open-type="contact"
+    session-from="flash-event-booking"
+    aria-label="官方客服"
+  >
+    <view class="service-headset">
+      <view class="hs-arc"></view>
+      <view class="hs-ear hs-ear-l"></view>
+      <view class="hs-ear hs-ear-r"></view>
+    </view>
+  </button>
+
+  <!-- 功能入口 -->
+  <view class="menu-card">
+    <!-- 管理员专属入口：微信号被管理端绑定为管理员后展示 -->
+    <block wx:if="{{isAdmin}}">
+      <navigator class="menu-item" url="/pages/verify/verify">
+        <text class="menu-text admin-text">扫码核销</text>
+        <text class="menu-arrow">›</text>
+      </navigator>
+      <navigator class="menu-item" url="/pages/admin/admin">
+        <text class="menu-text admin-text">后台管理</text>
+        <text class="menu-arrow">›</text>
+      </navigator>
+    </block>
+    <navigator class="menu-item" url="/pages/address/address">
+      <text class="menu-text">地址管理</text>
+      <text class="menu-arrow">›</text>
+    </navigator>
+  </view>
+
+  <!-- 编辑资料弹窗：仅在用户主动修改时才更新昵称与头像 -->
+  <view class="mask" wx:if="{{showEdit}}" catchtap="closeEdit">
+    <view class="popup" catchtap="noop">
+      <text class="popup-title">编辑资料</text>
+      <view class="edit-avatar-wrap">
+        <button class="avatar-btn" open-type="chooseAvatar" bindchooseavatar="onChooseAvatar">
+          <image class="login-avatar" src="{{editAvatar}}" mode="aspectFill" />
+          <view class="avatar-camera">
+            <view class="cam-body"><view class="cam-lens"></view></view>
+          </view>
+        </button>
+      </view>
+      <view class="edit-field">
+        <text class="edit-label">昵称</text>
+        <input class="form-input edit-input" type="nickname" placeholder="填写昵称" value="{{editNickname}}" bindinput="onNicknameInput" />
+      </view>
+      <button class="btn-primary edit-confirm" bindtap="onEditConfirm">保存</button>
+    </view>
+  </view>
+</view>

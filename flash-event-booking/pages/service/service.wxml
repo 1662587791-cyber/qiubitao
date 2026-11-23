@@ -1,0 +1,16 @@
+<view class="page">
+  <view class="card service-hero">
+    <text class="hero-title">官方客服</text>
+    <text class="hero-sub">服务时间：{{serviceTime}}</text>
+    <button class="contact-btn" open-type="contact" session-from="flash-event-booking">
+      在线客服咨询
+    </button>
+    <button class="btn-ghost phone-btn" bindtap="callPhone">电话客服 {{servicePhone}}</button>
+    <text class="contact-tip">在线客服需小程序绑定微信客服后可用；演示环境请使用电话客服。</text>
+  </view>
+
+  <view class="card faq-card" wx:for="{{faqs}}" wx:key="q">
+    <text class="faq-q">Q：{{item.q}}</text>
+    <text class="faq-a">{{item.a}}</text>
+  </view>
+</view>
