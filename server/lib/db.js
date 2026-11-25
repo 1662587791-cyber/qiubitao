@@ -1,5 +1,5 @@
-// MySQL 持久化层：供 store.js 使用，业务代码不直接访问 SQL。
-// 配置写在 ../config.json 的 "mysql" 节点；未配置或连接失败时自动降级为 JSON 文件。
+// MySQL 持久化层：本项目唯一持久化方式，业务代码不直接访问 SQL。
+// 配置写在 ../config.json 的 "mysql" 节点；未配置或连接失败时直接报错，不降级为 JSON。
 const fs = require('fs');
 const path = require('path');
 
@@ -7,7 +7,7 @@ let mysql = null;
 try {
   mysql = require('mysql2/promise');
 } catch (e) {
-  // 未安装 mysql2 时保持静默，store.js 会走 JSON 文件分支
+  // 缺少依赖时在 init() 中明确报错
 }
 
 const CONFIG_FILE = path.join(__dirname, '..', 'config.json');
@@ -113,13 +113,10 @@ async function ensureSchema() {
   for (const sql of SCHEMA) await pool.query(sql);
 }
 
-// 初始化：测试连接并确保表存在。失败时关闭 MySQL 分支，避免半迁移状态。
+// 初始化：测试连接并确保表存在。任何配置/连接失败都直接抛出，禁止静默降级。
 async function init() {
-  if (!hasConfig()) {
-    enabled = false;
-    console.warn('[mysql] config.json 未配置完整 mysql 节点，使用 JSON 文件存储');
-    return false;
-  }
+  if (!mysql) throw new Error('缺少 mysql2 依赖，请在 server/ 目录执行 npm install');
+  if (!hasConfig()) throw new Error('config.json 未配置完整 mysql 节点');
   try {
     pool = mysql.createPool(poolOptions());
     await pool.query('SELECT 1');
@@ -133,8 +130,11 @@ async function init() {
     return true;
   } catch (e) {
     enabled = false;
-    console.warn('[mysql] 连接或建表失败，降级为 JSON 文件存储：' + e.message);
-    return false;
+    if (pool) {
+      try { await pool.end(); } catch (_) {}
+      pool = null;
+    }
+    throw new Error('MySQL 连接或建表失败：' + e.message);
   }
 }
 

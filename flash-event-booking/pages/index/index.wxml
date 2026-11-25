@@ -18,7 +18,7 @@
     <!-- 后端连接失败提示 -->
     <view class="net-error" wx:if="{{loadError}}">
       <text class="net-error-title">无法连接本地后端服务</text>
-      <text class="net-error-text">请依次检查：1) 后端已启动（node server.js）；2) 手机与电脑连接同一个 WiFi；3) utils/store.js 里 BASE 的 IP 是电脑当前 WiFi 地址；4) Windows 防火墙放行 3000 端口；5) 真机预览开启调试模式（或配置 request 合法域名）。</text>
+      <text class="net-error-text">请依次检查：1) 后端已启动（node server.js）；2) 手机与电脑连接同一个网络；3) 换过网络时更新 utils/store.js 里 LAN_BASES 的电脑 IP（后端启动时会打印）；4) Windows 防火墙放行 3000 端口；5) 真机预览开启调试模式（本地 HTTP 地址不能作为线上合法域名）。</text>
       <button class="btn-primary net-error-btn" bindtap="retryLoad">重新加载</button>
     </view>
 

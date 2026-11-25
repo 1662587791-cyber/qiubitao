@@ -1,6 +1,6 @@
 // 快闪活动预约系统 · 后端服务（Node 原生 http + MySQL，零 Web 框架）
 // 启动：node server/server.js  →  http://127.0.0.1:3000
-//   REST API：/api/*        小程序用户端与管理端 H5 共用同一 MySQL 数据库
+//   REST API：/api/*        小程序用户端与管理端 H5 共用同一 MySQL 数据库（不使用 JSON 文件存储）
 //   管理端 H5：GET / 或 /admin/（托管 ../admin-h5 静态页面）
 const http = require('http');
 const https = require('https');
@@ -338,21 +338,21 @@ const server = http.createServer((req, res) => {
 });
 
 async function main() {
-  await store.init(); // 连接 MySQL（或降级 JSON）、加载数据
+  await store.init(); // 仅连接 MySQL；连接失败直接退出，不降级 JSON
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log('===========================================');
     console.log('  快闪活动预约系统 · 后端已启动');
     console.log('  REST API   : http://127.0.0.1:' + PORT + '/api/ping');
     console.log('  管理端 H5  : http://127.0.0.1:' + PORT + '/   （管理员密码 888888）');
-    console.log('  数据存储   : ' + (db.enabled ? 'MySQL ' + (db.enabled ? '已连接' : '') : 'JSON 文件 server/data/db.json'));
-    // 列出局域网地址：手机真机调试时小程序端需把 utils/store.js 的 BASE 改为此地址
+    console.log('  数据存储   : MySQL 已连接（仅 MySQL 持久化）');
+    // 列出局域网地址：手机真机调试时把它填入小程序 utils/store.js 的 LAN_BASES
     const os = require('os');
     const nets = os.networkInterfaces();
     Object.keys(nets).forEach((name) => {
       (nets[name] || []).forEach((net) => {
         if (net.family === 'IPv4' && !net.internal) {
-          console.log('  局域网地址 : http://' + net.address + ':' + PORT + '/   （手机真机调试时小程序 BASE 用这个）');
+          console.log('  局域网地址 : http://' + net.address + ':' + PORT + '/   （手机真机调试时填入小程序 LAN_BASES）');
         }
       });
     });

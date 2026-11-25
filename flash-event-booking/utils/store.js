@@ -1,41 +1,166 @@
 // 用户端数据层（前后端分离版）：通过 HTTP 调用本地后端 server/ 的 REST API，
-// 与管理端 H5 共用同一数据库（server/data/db.json）。
+// 与管理端 H5 共用同一数据库（server/data/db.json 或 MySQL）。
 // 所有函数返回 Promise<{ data, error }>，不抛异常；页面须用 await / .then 消费。
 //
-// 手机真机调试：填电脑与手机同一网段的 IP（后端启动时会在控制台打印所有局域网地址）。
-// 当前电脑有两块网卡：以太网 192.168.16.102 / WLAN 192.168.112.193；手机连 WiFi，故用 WLAN 地址。
-// 末尾带不带 / 都能正常工作（request() 会自动去掉尾部斜杠，避免 //api 双斜杠 404）。
-const BASE = 'http://192.168.112.193:3000';
-const BASE_PATH = BASE.replace(/\/+$/, '');
+// 后端地址自适应：
+// - 微信开发者工具模拟器：127.0.0.1（后端在本机运行）
+// - 手机真机调试：与手机同网段的电脑局域网 IP（LAN_BASES）
+// 首次请求会依次探测候选地址并缓存可用地址；网络变化后自动重新探测。
+// 换 Wi-Fi / 换电脑后，只需更新 LAN_BASES（后端启动日志会打印当前局域网地址）。
+const SIMULATOR_BASE = 'http://127.0.0.1:3000';
+const LAN_BASES = [
+  'http://192.168.16.102:3000', // 当前电脑以太网地址（2026-11-24）
+  // 'http://192.168.1.100:3000', // 换网络后在这里追加/替换
+];
+const BASE_STORAGE_KEY = 'fe_api_base_v2';
 const LOCAL_USER_KEY = 'fe_local_user_v1';
 
-function request(method, path, body) {
+function normalizeBase(u) {
+  return String(u || '').replace(/\/+$/, '');
+}
+
+function readSavedBase() {
+  try {
+    return normalizeBase(wx.getStorageSync(BASE_STORAGE_KEY));
+  } catch (e) {
+    return '';
+  }
+}
+
+function saveBase(base) {
+  try {
+    wx.setStorageSync(BASE_STORAGE_KEY, base);
+  } catch (e) {}
+}
+
+function isDevtools() {
+  try {
+    const info = wx.getSystemInfoSync ? wx.getSystemInfoSync() : {};
+    return /devtools/i.test(info.platform || '');
+  } catch (e) {
+    return false;
+  }
+}
+
+function candidateBases() {
+  const list = [];
+  const saved = readSavedBase();
+  if (saved) list.push(saved);
+  if (isDevtools()) list.push(SIMULATOR_BASE);
+  LAN_BASES.forEach((b) => list.push(normalizeBase(b)));
+  if (!isDevtools()) list.push(SIMULATOR_BASE); // 真机上放到最后，仅用于给出明确失败提示
+  const seen = {};
+  return list.filter((b) => {
+    if (!b || seen[b]) return false;
+    seen[b] = true;
+    return true;
+  });
+}
+
+let basePath = readSavedBase() || (isDevtools() ? SIMULATOR_BASE : normalizeBase(LAN_BASES[0]));
+let basePromise = null;
+
+function getBasePath() {
+  return basePath;
+}
+
+// 手动覆盖后端地址（供真机调试面板或控制台调用）；返回是否接受该地址
+function setApiBase(url) {
+  const normalized = normalizeBase(url);
+  if (!/^https?:\/\/[^\s]+$/i.test(normalized)) return false;
+  basePath = normalized;
+  saveBase(normalized);
+  basePromise = Promise.resolve(normalized);
+  return true;
+}
+
+function rawRequest(base, method, path, body, timeout) {
   return new Promise((resolve) => {
     wx.request({
-      url: BASE_PATH + path,
+      url: base + path,
       method,
       data: body || {},
       header: { 'Content-Type': 'application/json' },
-      timeout: 8000,
+      timeout: timeout || 8000,
       success: (res) => {
         if (res.statusCode >= 200 && res.statusCode < 300 && res.data && typeof res.data === 'object') {
-          resolve(res.data); // { data, error }
+          resolve(res.data); // 服务端统一信封 { data, error }，与原有调用方保持一致
         } else {
-          resolve({ data: null, error: { code: 'HTTP_' + res.statusCode, message: '服务异常（' + res.statusCode + '）' } });
+          resolve({
+            data: null,
+            error: { code: 'HTTP_' + res.statusCode, message: '服务异常（' + res.statusCode + '）' },
+          });
         }
       },
       fail: (e) => {
         const detail = e && e.errMsg ? '（' + e.errMsg + '）' : '';
         resolve({
           data: null,
-          error: {
-            code: 'NETWORK',
-            message: '无法连接后端 ' + BASE_PATH + detail + '：请确认手机与电脑在同一 WiFi、后端已启动、防火墙放行 3000 端口；真机预览还需开启调试模式或配置合法域名',
-          },
+          error: { code: 'NETWORK', message: '无法连接后端 ' + base + detail },
         });
       },
     });
   });
+}
+
+function probeBase(base) {
+  return rawRequest(base, 'GET', '/api/ping', null, 2500).then((res) => {
+    return !!(!res.error && res.data && res.data.pong === true);
+  });
+}
+
+// 依次探测候选地址（用 Promise 链，避免依赖 async/await 编译选项）
+function probeList(list, index) {
+  if (index >= list.length) {
+    // 全部失败：保留首选地址，让错误信息指向最可能的候选。
+    basePath = list[0] || SIMULATOR_BASE;
+    return Promise.resolve(basePath);
+  }
+  return probeBase(list[index]).then((ok) => {
+    if (ok) {
+      basePath = list[index];
+      saveBase(basePath);
+      return basePath;
+    }
+    return probeList(list, index + 1);
+  });
+}
+
+function ensureBase(force) {
+  if (basePromise && !force) return basePromise;
+  basePromise = probeList(candidateBases(), 0);
+  return basePromise;
+}
+
+function decorateNetworkError(res) {
+  if (!res.error || res.error.code !== 'NETWORK') return res;
+  return {
+    data: null,
+    error: {
+      code: 'NETWORK',
+      message:
+        '无法连接后端 ' + getBasePath() + '：已尝试 ' + candidateBases().join('、') +
+        '。请确认后端已启动、手机与电脑在同一网络、防火墙放行 3000 端口；真机预览需开启调试模式（本地 HTTP 地址不能作为线上合法域名）。',
+    },
+  };
+}
+
+function request(method, path, body) {
+  return ensureBase()
+    .then((base) => rawRequest(base, method, path, body, 8000).then((res) => ({ res, base })))
+    .then(({ res, base }) => {
+      // GET 在无网络 / 地址失效时再探测一次其他候选；POST 不重试，避免重复预约。
+      if (res.error && res.error.code === 'NETWORK' && method === 'GET') {
+        return ensureBase(true).then((nextBase) => {
+          if (nextBase !== base) {
+            return rawRequest(nextBase, method, path, body, 8000).then((retried) => ({ res: retried, base: nextBase }));
+          }
+          return { res, base };
+        });
+      }
+      return { res, base };
+    })
+    .then(({ res }) => decorateNetworkError(res));
 }
 
 // ---------- 北京时间判断（纯函数，客户端置灰用） ----------
@@ -181,7 +306,7 @@ function logout() {
 // ---------- 图片地址 ----------
 // 服务端托管的图片路径（/uploads/*、/assets/*）→ 绝对 URL，小程序 <image> 才能加载
 function toAbsUrl(u) {
-  return u && typeof u === 'string' && (u.startsWith('/uploads/') || u.startsWith('/assets/')) ? BASE_PATH + u : u;
+  return u && typeof u === 'string' && (u.startsWith('/uploads/') || u.startsWith('/assets/')) ? getBasePath() + u : u;
 }
 
 function decorateBanner(b) {
@@ -271,8 +396,16 @@ function verifyByCode(code) {
 }
 
 module.exports = {
-  BASE,
-  BASE_PATH,
+  // 动态 getter：保持 store.BASE_PATH 旧用法可用，同时返回当前探测到的地址
+  get BASE() {
+    return getBasePath();
+  },
+  get BASE_PATH() {
+    return getBasePath();
+  },
+  getBasePath,
+  setApiBase,
+  ensureBase,
   toAbsUrl,
   getUser,
   setUser,

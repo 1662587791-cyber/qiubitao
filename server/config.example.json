@@ -1,5 +1,12 @@
 {
   "_说明": "微信小程序登录配置。请填写自己的微信小程序信息。",
-  "wxAppId": "wx0fe18e77b54439fa",
-  "wxAppSecret": "请填写微信小程序AppSecret"
+  "wxAppId": "请填写微信小程序AppID",
+  "wxAppSecret": "请填写微信小程序AppSecret",
+  "mysql": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "flash_event",
+    "password": "请填写MySQL密码",
+    "database": "flash_event_booking"
+  }
 }

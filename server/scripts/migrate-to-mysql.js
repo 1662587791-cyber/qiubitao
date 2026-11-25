@@ -1,4 +1,5 @@
-// 把现有 server/data/db.json 全量导入 MySQL。
+// 把 server/data/db.json（例如备份恢复出来的文件）全量导入 MySQL。
+// 项目已改为仅 MySQL 持久化；此脚本仅用于从备份恢复数据。
 // 用法：先填好 config.json 的 mysql 节点，再执行：node scripts/migrate-to-mysql.js
 // 导入是「覆盖式」的：目标数据库中的业务表会被清空后重新写入。
 const fs = require('fs');

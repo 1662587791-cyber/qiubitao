@@ -10,7 +10,10 @@ Page({
   },
 
   onLoad() {
-    // 真机调试时请把 utils/store.js 的 BASE 改为电脑的局域网地址（后端启动时会打印）
-    this.setData({ url: store.BASE_PATH + '/admin/' });
+    // 先用当前候选地址渲染，再等待 /api/ping 探测结果切换到真正可用的地址
+    this.setData({ url: store.getBasePath() + '/admin/' });
+    store.ensureBase().then(() => {
+      this.setData({ url: store.getBasePath() + '/admin/' });
+    });
   },
 });

@@ -1,12 +1,9 @@
-// 服务端数据层：MySQL 持久化（未配置时降级为 JSON 文件），小程序用户端与管理端 H5 共用同一数据库。
-// 所有函数返回 Promise<{ data, error }>，不抛异常；业务逻辑与原 JSON 版本保持一致。
+// 服务端数据层：仅使用 MySQL 持久化，小程序用户端与管理端 H5 共用同一数据库。
+// 所有函数返回 Promise<{ data, error }>，不抛异常；不提供 JSON 文件降级路径。
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const db = require('./db');
-
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
 // 上传图片落盘目录（小程序 <image> 对超大 base64 data URL 渲染不可靠，统一存为文件、接口返回 URL）
 const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
 const THUMB_DIR = path.join(UPLOAD_DIR, 'thumbs'); // 小尺寸缩略图：真机预览不走网络域名校验，base64 直接渲染
@@ -131,10 +128,11 @@ const DEFAULT_NOTICE = {
 };
 
 function ensureNotice(state) {
+  // 清空后的库保持空白，不再自动灌入默认须知
   if (!state.notice || typeof state.notice !== 'object') {
-    state.notice = JSON.parse(JSON.stringify(DEFAULT_NOTICE));
+    state.notice = { intro: '', questions: [] };
   }
-  if (typeof state.notice.intro !== 'string') state.notice.intro = DEFAULT_NOTICE.intro;
+  if (typeof state.notice.intro !== 'string') state.notice.intro = '';
   if (!Array.isArray(state.notice.questions)) state.notice.questions = [];
   // 兼容旧问卷结构（options + answer 下标）：归一为 { id, title, answer } 问答样式
   state.notice.questions = state.notice.questions
@@ -235,6 +233,20 @@ function buildSeedDb() {
   };
 }
 
+// MySQL 空库初始化：只写入管理员元数据，业务数据保持空白。
+// 历史 buildSeedDb() 不再被调用，演示数据不会在清空后自动回填。
+function buildEmptyDb() {
+  return {
+    meta: { seededAt: Date.now(), adminPassword: '888888' },
+    users: [],
+    banners: [],
+    pastEvents: [],
+    bookings: [],
+    addresses: [],
+    notice: { intro: '', questions: [] },
+  };
+}
+
 let dbCache = null;
 
 function normalize(state) {
@@ -252,52 +264,33 @@ function normalize(state) {
 
 async function loadDb() {
   if (dbCache) return dbCache;
+  if (!db.enabled) throw new Error('MySQL 未连接，禁止读写本地 JSON 文件');
 
-  if (db.enabled) {
-    try {
-      const state = await db.loadState();
-      if (state) {
-        const normalized = normalize(state);
-        if (normalized) {
-          dbCache = normalized;
-          await migrateDataUrlImages(dbCache);
-          return dbCache;
-        }
-      }
-    } catch (e) {
-      console.error('[mysql] 读取数据失败：' + e.message);
-      throw e; // 不静默回退到另一份存储，避免两端数据分叉
-    }
-  }
-
-  // 降级：JSON 文件
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed = normalize(JSON.parse(raw));
-    if (parsed) {
-      dbCache = parsed;
-      await migrateDataUrlImages(dbCache);
-      return dbCache;
+    const state = await db.loadState();
+    if (state) {
+      const normalized = normalize(state);
+      if (normalized) {
+        dbCache = normalized;
+        await migrateDataUrlImages(dbCache);
+        return dbCache;
+      }
     }
   } catch (e) {
-    // 文件不存在或损坏时按未初始化处理
+    console.error('[mysql] 读取数据失败：' + e.message);
+    throw e; // 不静默回退到另一份存储，避免两端数据分叉
   }
-  const seeded = buildSeedDb();
-  await persist(seeded);
-  return seeded;
+
+  // MySQL 空库：只初始化管理员元数据，业务数据保持空白
+  const empty = buildEmptyDb();
+  await persist(empty);
+  return empty;
 }
 
-// 落盘：MySQL 全量事务写入；降级模式下写临时文件后原子替换，避免写一半损坏
+// 落盘：仅 MySQL 全量事务写入
 async function persist(state) {
-  if (db.enabled) {
-    await db.saveState(state);
-    dbCache = state;
-    return;
-  }
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-  fs.renameSync(tmp, DB_FILE);
+  if (!db.enabled) throw new Error('MySQL 未连接，禁止写入本地 JSON 文件');
+  await db.saveState(state);
   dbCache = state;
 }
 
@@ -311,9 +304,10 @@ async function saveDb(state) {
   }
 }
 
-// 启动时调用：先探测 MySQL，再加载数据（或播种）
+// 启动时调用：必须连接 MySQL；空库只初始化管理员元数据
 async function init() {
-  await db.init();
+  const ok = await db.init();
+  if (!ok || !db.enabled) throw new Error('MySQL 初始化失败：本项目仅支持 MySQL 持久化');
   await loadDb();
 }
 
