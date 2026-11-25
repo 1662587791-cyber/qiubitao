@@ -7,10 +7,10 @@
 // - 手机真机调试：与手机同网段的电脑局域网 IP（LAN_BASES）
 // 首次请求会依次探测候选地址并缓存可用地址；网络变化后自动重新探测。
 // 换 Wi-Fi / 换电脑后，只需更新 LAN_BASES（后端启动日志会打印当前局域网地址）。
-const SIMULATOR_BASE = 'http://127.0.0.1:3000';
+const SIMULATOR_BASE = 'http://47.96.123.151:3000';
+
 const LAN_BASES = [
-  'http://192.168.16.102:3000', // 当前电脑以太网地址（2026-11-24）
-  // 'http://192.168.1.100:3000', // 换网络后在这里追加/替换
+  'http://192.168.16.102:3000',
 ];
 const BASE_STORAGE_KEY = 'fe_api_base_v2';
 const LOCAL_USER_KEY = 'fe_local_user_v1';

@@ -11,10 +11,22 @@ try {
 }
 
 const CONFIG_FILE = path.join(__dirname, '..', 'config.json');
-let cfg = {};
+let fileCfg = {};
 try {
-  cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).mysql || {};
+  fileCfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).mysql || {};
 } catch (e) {}
+// 支持环境变量覆盖，便于用独立测试库验证、也便于服务器上不落盘密码。
+// 未设置任何环境变量时，行为与原来完全一致。
+const cfg = {
+  host: process.env.DB_HOST || fileCfg.host,
+  port: Number(process.env.DB_PORT || fileCfg.port || 3306),
+  user: process.env.DB_USER || fileCfg.user,
+  password:
+    process.env.DB_PASSWORD !== undefined && process.env.DB_PASSWORD !== ''
+      ? process.env.DB_PASSWORD
+      : fileCfg.password,
+  database: process.env.DB_NAME || fileCfg.database,
+};
 
 let enabled = false;
 let pool = null;
@@ -273,6 +285,17 @@ async function loadState() {
 async function saveState(state) {
   const conn = await pool.getConnection();
   try {
+    // 安全护栏：禁止用「业务数据为空的状态」覆盖已有业务数据。
+    // 场景：服务器上已有数据但 meta 缺失、或迁移读不到数据时，避免启动即清空生产库。
+    const existing = await businessRowCount(conn);
+    if (stateBusinessCount(state) === 0 && Object.keys(existing).some((k) => existing[k] > 0)) {
+      if (process.env.ALLOW_EMPTY_MYSQL_OVERWRITE !== '1') {
+        throw new Error(
+          '安全护栏：拒绝用空状态覆盖已有业务数据 ' + JSON.stringify(existing) +
+          '；如确需清空，请先备份并显式设置 ALLOW_EMPTY_MYSQL_OVERWRITE=1'
+        );
+      }
+    }
     await conn.beginTransaction();
     await conn.execute('DELETE FROM bookings');
     await conn.execute('DELETE FROM banners');
@@ -372,6 +395,134 @@ async function saveState(state) {
   }
 }
 
+// ---------- 安全护栏 / 幂等导入 ----------
+// 仅统计业务表，不含 meta；用于判断库里是否已有真实业务数据。
+const BUSINESS_TABLES = ['users', 'banners', 'bookings', 'past_events', 'addresses', 'notice'];
+
+async function businessRowCount(conn) {
+  if (!conn) {
+    if (!pool) throw new Error('MySQL 未初始化');
+    conn = await pool.getConnection();
+    try {
+      return await businessRowCount(conn);
+    } finally {
+      conn.release();
+    }
+  }
+  const counts = {};
+  for (const t of BUSINESS_TABLES) {
+    const [rows] = await conn.execute('SELECT COUNT(*) AS n FROM `' + t + '`');
+    counts[t] = Number(rows[0].n);
+  }
+  return counts;
+}
+
+async function hasBusinessData() {
+  if (!pool) return false;
+  const conn = await pool.getConnection();
+  try {
+    const counts = await businessRowCount(conn);
+    return Object.keys(counts).some((k) => counts[k] > 0);
+  } finally {
+    conn.release();
+  }
+}
+
+function stateBusinessCount(state) {
+  return (
+    (state.users || []).length +
+    (state.banners || []).length +
+    (state.bookings || []).length +
+    (state.pastEvents || []).length +
+    (state.addresses || []).length +
+    (state.notice ? 1 : 0)
+  );
+}
+
+// 幂等导入：按主键跳过已存在记录，绝不 DELETE / UPDATE 现有数据。
+// 用于把历史 db.json 合并进已有 MySQL 库：重复执行不会产生重复数据，也不会覆盖已有行。
+async function importStateIdempotent(state) {
+  if (!pool) throw new Error('MySQL 未初始化');
+  const conn = await pool.getConnection();
+  let before = {};
+  let after = {};
+  try {
+    before = await businessRowCount(conn);
+    await conn.beginTransaction();
+    if (state.meta) {
+      await conn.execute(
+        'INSERT IGNORE INTO meta (id, seeded_at, admin_password) VALUES (1, ?, ?)',
+        [num(state.meta.seededAt), String(state.meta.adminPassword || '')]
+      );
+    }
+    for (const u of state.users || []) {
+      await conn.execute(
+        `INSERT IGNORE INTO users (user_id, openid, nickname, avatar, is_admin, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [u.userId, u.openid || null, u.nickname || '', u.avatar || '', u.isAdmin ? 1 : 0, num(u.createdAt)]
+      );
+    }
+    for (const b of state.banners || []) {
+      await conn.execute(
+        `INSERT IGNORE INTO banners (id, image, title, active, regions, slots) VALUES (?, ?, ?, ?, ?, ?)`,
+        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, json(b.regions), json(b.slots)]
+      );
+    }
+    for (const b of state.bookings || []) {
+      await conn.execute(
+        `INSERT IGNORE INTO bookings (
+           id, user_id, name, id_number, activity_id, activity_title,
+           region_id, region_name, slot_id, date, time_label, price,
+           status, qr_payload, refunded, refund_amount, created_at,
+           checked_at, canceled, canceled_at, refunded_at, qr_voided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          b.id, b.userId || '', b.name || '', b.idNumber || '',
+          b.activityId || '', b.activityTitle || '', b.regionId || '', b.regionName || '',
+          b.slotId || '', b.date || '', b.timeLabel || '', num(b.price),
+          b.status || 'booked', b.qrPayload || '', b.refunded ? 1 : 0, num(b.refundAmount),
+          num(b.createdAt), b.checkedAt === undefined ? null : num(b.checkedAt),
+          b.canceled ? 1 : 0, b.canceledAt === undefined ? null : num(b.canceledAt),
+          b.refundedAt === undefined ? null : num(b.refundedAt),
+          b.qrVoidedAt === undefined ? null : num(b.qrVoidedAt),
+        ]
+      );
+    }
+    for (const p of state.pastEvents || []) {
+      await conn.execute(
+        'INSERT IGNORE INTO past_events (id, image, name, start_date, end_date) VALUES (?, ?, ?, ?, ?)',
+        [p.id, p.image || '', p.name || '', p.startDate || '', p.endDate || '']
+      );
+    }
+    for (const a of state.addresses || []) {
+      await conn.execute(
+        'INSERT IGNORE INTO addresses (id, name, phone, detail) VALUES (?, ?, ?, ?)',
+        [a.id, a.name || '', a.phone || '', a.detail || '']
+      );
+    }
+    if (state.notice) {
+      await conn.execute(
+        'INSERT IGNORE INTO notice (id, intro, questions) VALUES (1, ?, ?)',
+        [state.notice.intro || '', json(state.notice.questions)]
+      );
+    }
+    await conn.commit();
+    after = await businessRowCount(conn);
+    const added = {};
+    BUSINESS_TABLES.forEach((t) => {
+      added[t] = after[t] - before[t];
+    });
+    return { before, after, added };
+  } catch (e) {
+    try {
+      await conn.rollback();
+    } catch (_) {}
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
 async function close() {
   if (pool) await pool.end();
 }
@@ -383,5 +534,8 @@ module.exports = {
   init,
   loadState,
   saveState,
+  importStateIdempotent,
+  hasBusinessData,
+  businessRowCount,
   close,
 };

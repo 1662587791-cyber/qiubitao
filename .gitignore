@@ -36,3 +36,4 @@ desktop.ini
 server/config.json
 server/data/
 server/uploads/
+server/backups/

@@ -1,0 +1,281 @@
+// 全接口增删改查回归测试（Node 原生 fetch，无需额外依赖）
+// 用法：cd server && node scripts/test-api.js
+// 可用 TEST_BASE=http://47.96.123.151:3000 测试远端。
+// 任一步失败立即停止并以退出码 1 结束，便于部署脚本据此回滚。
+const BASE = (process.env.TEST_BASE || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+
+let passed = 0;
+const summary = [];
+
+async function api(method, path, body) {
+  const opt = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  const resp = await fetch(BASE + path, opt);
+  if (!resp.ok) throw new Error('HTTP ' + resp.status + ' ' + path);
+  const json = await resp.json();
+  if (json.error) {
+    const e = new Error(json.error.code + ': ' + json.error.message);
+    e.code = json.error.code;
+    throw e;
+  }
+  return json.data;
+}
+
+async function expectError(code, method, path, body) {
+  try {
+    await api(method, path, body);
+  } catch (e) {
+    if (e.code === code) return;
+    throw new Error('期望错误码 ' + code + '，实际为 ' + e.code);
+  }
+  throw new Error('期望接口失败但实际成功: ' + method + ' ' + path);
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+async function step(name, fn) {
+  try {
+    const detail = await fn();
+    passed += 1;
+    summary.push('  [PASS] ' + name + (detail ? ' → ' + detail : ''));
+    console.log('[PASS] ' + name + (detail ? ' → ' + detail : ''));
+  } catch (e) {
+    summary.push('  [FAIL] ' + name + ' → ' + e.message);
+    console.error('[FAIL] ' + name + ' → ' + e.message);
+    throw e;
+  }
+}
+
+function dateAfter(days) {
+  const d = new Date(Date.now() + days * 86400000);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function qrChecksum(id) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return (h % 9000) + 1000;
+}
+
+async function main() {
+  const tag = Date.now().toString(36);
+  let userId, bannerId, regionId, slotId, slotId2, date;
+  let bookingId, bookingId2, addressId;
+
+  await step('健康检查 ping', async () => {
+    const d = await api('GET', '/api/ping');
+    assert(d.pong === true, 'pong 不是 true');
+    return 'pong=true';
+  });
+
+  await step('管理员登录（正确密码）', async () => {
+    const d = await api('POST', '/api/admin/login', { password: '888888' });
+    assert(d.unlocked === true, 'unlocked 不是 true');
+  });
+  await step('管理员登录（错误密码被拒绝）', async () => {
+    await expectError('WRONG_PASSWORD', 'POST', '/api/admin/login', { password: 'wrong-password' });
+  });
+
+  await step('创建用户', async () => {
+    const d = await api('POST', '/api/user', { nickname: '测试用户_' + tag });
+    assert(d.userId, '未返回 userId');
+    userId = d.userId;
+    return userId;
+  });
+  await step('查询用户', async () => {
+    const d = await api('GET', '/api/user?userId=' + encodeURIComponent(userId));
+    assert(d.nickname === '测试用户_' + tag, '昵称不一致');
+  });
+  await step('更新用户', async () => {
+    const d = await api('POST', '/api/user', { userId, nickname: '测试用户已更新_' + tag });
+    assert(d.nickname.indexOf('已更新') >= 0, '更新未生效');
+  });
+  await step('管理员用户列表', async () => {
+    const d = await api('GET', '/api/admin/users');
+    assert(Array.isArray(d) && d.some((u) => u.userId === userId), '列表中没有新用户');
+  });
+  await step('设置管理员', async () => {
+    const d = await api('POST', '/api/admin/users/set-admin', { userId, isAdmin: true });
+    assert(d.isAdmin === true, 'isAdmin 未置 true');
+    const u = await api('GET', '/api/user?userId=' + encodeURIComponent(userId));
+    assert(u.isAdmin === true, '用户查询未反映管理员标识');
+  });
+  await step('取消管理员', async () => {
+    const d = await api('POST', '/api/admin/users/set-admin', { userId, isAdmin: false });
+    assert(d.isAdmin === false, 'isAdmin 未置 false');
+  });
+
+  await step('创建活动', async () => {
+    const d = await api('POST', '/api/banners', { title: '测试活动_' + tag, image: '' });
+    assert(d.id, '未返回活动 id');
+    bannerId = d.id;
+    return bannerId;
+  });
+  await step('活动列表（含新建）', async () => {
+    const d = await api('GET', '/api/banners/all');
+    assert(Array.isArray(d) && d.some((b) => b.id === bannerId), '列表中未找到活动');
+  });
+  await step('更新活动', async () => {
+    const d = await api('PUT', '/api/banners/' + bannerId, { title: '测试活动改_' + tag, active: true });
+    assert(d.title.indexOf('改') >= 0, '标题未更新');
+  });
+  await step('新增地区', async () => {
+    const d = await api('POST', '/api/banners/' + bannerId + '/regions', { name: '测试地区' });
+    assert(d.id, '未返回地区 id');
+    regionId = d.id;
+    return regionId;
+  });
+  date = dateAfter(3);
+  await step('批量新增时段', async () => {
+    const d = await api('POST', '/api/banners/' + bannerId + '/slots', {
+      regionId,
+      date,
+      timeLabels: ['10:00-11:00', '14:00-15:00', '19:00-20:00'],
+      capacity: 5,
+      price: 68,
+    });
+    assert(d.created === 3, '期望创建 3 个时段，实际 ' + d.created);
+    const all = await api('GET', '/api/banners/all');
+    const b = all.find((x) => x.id === bannerId);
+    slotId = b.slots.find((s) => s.timeLabel === '10:00-11:00').id;
+    slotId2 = b.slots.find((s) => s.timeLabel === '14:00-15:00').id;
+  });
+  await step('重复新增时段被去重', async () => {
+    const d = await api('POST', '/api/banners/' + bannerId + '/slots', {
+      regionId, date, timeLabels: ['10:00-11:00'], capacity: 5, price: 68,
+    });
+    assert(d.created === 0, '重复时段未去重');
+  });
+  await step('查询活动日期', async () => {
+    const d = await api('GET', '/api/banners/' + bannerId + '/dates?regionId=' + encodeURIComponent(regionId));
+    assert(d.includes(date), '日期未返回');
+  });
+  await step('按地区+日期查询时段', async () => {
+    const d = await api('GET', '/api/banners/' + bannerId + '/slots-by-date?regionId=' + encodeURIComponent(regionId) + '&date=' + date);
+    assert(d.length === 3, '期望 3 个时段，实际 ' + d.length);
+  });
+
+  await step('创建预约', async () => {
+    const d = await api('POST', '/api/bookings', {
+      userId, name: '张三丰', idNumber: 'TESTID_' + tag, slotId,
+    });
+    assert(d.id && d.qrPayload, '预约或核销码缺失');
+    bookingId = d.id;
+    return bookingId;
+  });
+  await step('同身份同地点同重复预约被拒绝', async () => {
+    await expectError('DUPLICATED', 'POST', '/api/bookings', {
+      userId, name: '张三丰', idNumber: 'TESTID_' + tag, slotId,
+    });
+  });
+  await step('按用户查询预约', async () => {
+    const d = await api('GET', '/api/bookings?userId=' + encodeURIComponent(userId));
+    assert(d.some((b) => b.id === bookingId), '未查到预约');
+  });
+  await step('查询全部预约', async () => {
+    const d = await api('GET', '/api/bookings');
+    assert(Array.isArray(d) && d.some((b) => b.id === bookingId), '全部预约中未找到');
+  });
+  await step('核销预约', async () => {
+    const d = await api('POST', '/api/bookings/' + bookingId + '/checkin', {});
+    assert(d.status === 'checked', '状态未变为 checked');
+  });
+  await step('重复核销被拒绝', async () => {
+    await expectError('ALREADY_CHECKED', 'POST', '/api/bookings/' + bookingId + '/checkin', {});
+  });
+  await step('二维码核销', async () => {
+    const d = await api('POST', '/api/bookings', {
+      userId, name: '李四光', idNumber: 'TESTID2_' + tag, slotId: slotId2,
+    });
+    bookingId2 = d.id;
+    const code = 'FEB|' + bookingId2 + '|' + qrChecksum(bookingId2);
+    const r = await api('POST', '/api/bookings/checkin-code', { code });
+    assert(r.status === 'checked', '二维码核销失败');
+  });
+  await step('取消预约（未来时段）', async () => {
+    // 第三个时段 19:00-20:00，距现在 3 天，满足提前 24 小时取消
+    const all = await api('GET', '/api/banners/all');
+    const b = all.find((x) => x.id === bannerId);
+    const s3 = b.slots.find((s) => s.timeLabel === '19:00-20:00');
+    const d = await api('POST', '/api/bookings', {
+      userId, name: '王五木', idNumber: 'TESTID3_' + tag, slotId: s3.id,
+    });
+    const r = await api('POST', '/api/bookings/' + d.id + '/cancel', { userId });
+    assert(r.canceled === true && r.displayStatus === 'canceled', '取消未生效');
+  });
+
+  await step('新增往期活动', async () => {
+    const d = await api('POST', '/api/past-events', { name: '测试往期_' + tag, startDate: '2026-01-01', endDate: '2026-01-02', image: '' });
+    assert(d.id, '未返回 id');
+    global.__pastId = d.id;
+  });
+  await step('查询往期活动并删除', async () => {
+    const d = await api('GET', '/api/past-events');
+    assert(d.some((p) => p.id === global.__pastId), '未查到往期活动');
+    await api('DELETE', '/api/past-events/' + global.__pastId);
+    const after = await api('GET', '/api/past-events');
+    assert(!after.some((p) => p.id === global.__pastId), '删除未生效');
+  });
+
+  await step('新增地址', async () => {
+    const d = await api('POST', '/api/addresses', { name: '收件人', phone: '13800000000', detail: '测试地址' });
+    assert(d.id, '未返回 id');
+    addressId = d.id;
+  });
+  await step('更新地址', async () => {
+    const d = await api('POST', '/api/addresses', { id: addressId, name: '收件人改', phone: '13900000000', detail: '测试地址改' });
+    assert(d.name === '收件人改', '地址未更新');
+  });
+  await step('删除地址', async () => {
+    await api('DELETE', '/api/addresses/' + addressId);
+    const d = await api('GET', '/api/addresses');
+    assert(!d.some((a) => a.id === addressId), '删除未生效');
+  });
+
+  await step('保存并读取预约须知', async () => {
+    const notice = { intro: '测试须知_' + tag, questions: [{ id: 'q1', title: '问题', answer: '答案' }] };
+    const d = await api('POST', '/api/notice', notice);
+    assert(d.intro === notice.intro, '须知未保存');
+    const got = await api('GET', '/api/notice');
+    assert(got.intro === notice.intro && got.questions.length === 1, '须知读取不一致');
+  });
+
+  await step('删除单个时段', async () => {
+    await api('DELETE', '/api/banners/' + bannerId + '/slots/' + slotId);
+    const all = await api('GET', '/api/banners/all');
+    const b = all.find((x) => x.id === bannerId);
+    assert(!b.slots.some((s) => s.id === slotId), '时段删除未生效');
+  });
+  await step('清空活动时段', async () => {
+    await api('DELETE', '/api/banners/' + bannerId + '/slots');
+    const all = await api('GET', '/api/banners/all');
+    const b = all.find((x) => x.id === bannerId);
+    assert(b.slots.length === 0, '清空未生效');
+  });
+  await step('删除地区', async () => {
+    await api('DELETE', '/api/banners/' + bannerId + '/regions/' + regionId);
+    const all = await api('GET', '/api/banners/all');
+    const b = all.find((x) => x.id === bannerId);
+    assert(!b.regions.some((r) => r.id === regionId), '地区删除未生效');
+  });
+  await step('删除活动', async () => {
+    await api('DELETE', '/api/banners/' + bannerId);
+    const all = await api('GET', '/api/banners/all');
+    assert(!all.some((b) => b.id === bannerId), '活动删除未生效');
+  });
+  await step('最终健康检查', async () => {
+    const d = await api('GET', '/api/ping');
+    assert(d.pong === true, 'pong 不是 true');
+  });
+}
+
+main()
+  .then(() => {
+    console.log('\n全部通过：' + passed + ' 项接口测试通过。');
+  })
+  .catch((e) => {
+    console.error('\n测试中止：' + e.message);
+    console.error('\n已执行结果:\n' + summary.join('\n'));
+    process.exitCode = 1;
+  });

@@ -281,7 +281,14 @@ async function loadDb() {
     throw e; // 不静默回退到另一份存储，避免两端数据分叉
   }
 
-  // MySQL 空库：只初始化管理员元数据，业务数据保持空白
+  // 安全护栏：库里已有业务数据但缺少 meta 时，拒绝「空库初始化」，避免覆盖既有数据
+  if (await db.hasBusinessData()) {
+    throw new Error(
+      'MySQL 中已有业务数据但缺少 meta 元数据；为避免覆盖现有数据已停止启动。' +
+      '请先执行 node scripts/repair-meta.js 补齐元数据（该脚本不修改业务数据）。'
+    );
+  }
+  // 完全空库：只初始化管理员元数据，业务数据保持空白
   const empty = buildEmptyDb();
   await persist(empty);
   return empty;

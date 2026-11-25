@@ -1,0 +1,10 @@
+{
+  "_用途": "在服务器上把本文件的 mysql 节点合并进已有的 server/config.json，保留原有 wxAppId 与 wxAppSecret 不变。密码请填写服务器 MySQL 的真实密码；本文件不含真实密钥，可提交 Git。",
+  "mysql": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "flash_event",
+    "password": "请填写服务器 MySQL 的真实密码",
+    "database": "flash_event_booking"
+  }
+}

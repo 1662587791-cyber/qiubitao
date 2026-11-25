@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "db:init": "node -e \"require('./lib/db').init().then(()=>process.exit(0))\"",
-    "db:migrate": "node scripts/migrate-to-mysql.js"
+    "db:migrate": "node scripts/migrate-to-mysql.js",
+    "db:backup": "node scripts/backup-mysql.js",
+    "db:repair-meta": "node scripts/repair-meta.js"
   },
   "dependencies": {
     "mysql2": "^3.24.6"
