@@ -2,6 +2,7 @@
 // 所有函数返回 Promise<{ data, error }>，不抛异常；不提供 JSON 文件降级路径。
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const db = require('./db');
 // 上传图片落盘目录（小程序 <image> 对超大 base64 data URL 渲染不可靠，统一存为文件、接口返回 URL）
@@ -9,6 +10,125 @@ const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
 const THUMB_DIR = path.join(UPLOAD_DIR, 'thumbs'); // 小尺寸缩略图：真机预览不走网络域名校验，base64 直接渲染
 
 const IMG_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+
+// ---------- 管理员账号安全 ----------
+// 初次部署沿用原有密码 888888，新增默认账号 admin；首次登录后可自行修改账号与密码。
+const DEFAULT_ADMIN_ACCOUNT = 'admin';
+const DEFAULT_ADMIN_PASSWORD = '888888';
+const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 管理端登录有效期 12 小时
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a == null ? '' : a));
+  const right = Buffer.from(String(b == null ? '' : b));
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, 32);
+  return 'scrypt$' + salt.toString('hex') + '$' + hash.toString('hex');
+}
+
+// 兼容历史明文密码：登录成功后由 ensureAdminMeta 统一升级为 scrypt 哈希。
+function verifyPassword(password, stored) {
+  const value = String(stored || '');
+  if (value.startsWith('scrypt$')) {
+    const parts = value.split('$');
+    if (parts.length !== 3) return false;
+    try {
+      const salt = Buffer.from(parts[1], 'hex');
+      const expected = Buffer.from(parts[2], 'hex');
+      if (!salt.length || !expected.length) return false;
+      return crypto.timingSafeEqual(crypto.scryptSync(String(password), salt, expected.length), expected);
+    } catch (e) {
+      return false;
+    }
+  }
+  return safeEqual(password, value);
+}
+
+function b64url(buf) {
+  return Buffer.from(buf)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function unb64url(str) {
+  return Buffer.from(String(str).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+}
+
+// 令牌密钥绑定当前账号 + 密码哈希（改密后旧令牌立即失效），不再额外落盘密钥。
+function adminKey(state) {
+  return String(state.meta.adminAccount || '') + '|' + String(state.meta.adminPassword || '') + '|' + numSeed(state.meta);
+}
+
+function numSeed(meta) {
+  const n = Number(meta && meta.seededAt);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function credentialFingerprint(state) {
+  return crypto.createHash('sha256').update(adminKey(state)).digest('hex').slice(0, 16);
+}
+
+function issueAdminToken(state) {
+  const now = Date.now();
+  const payload = {
+    a: String(state.meta.adminAccount || ''),
+    v: credentialFingerprint(state),
+    iat: now,
+    exp: now + ADMIN_TOKEN_TTL_MS,
+  };
+  const body = b64url(JSON.stringify(payload));
+  const sig = b64url(crypto.createHmac('sha256', adminKey(state)).update(body).digest());
+  return body + '.' + sig;
+}
+
+async function verifyAdminToken(token) {
+  const state = await loadDb();
+  const value = String(token || '');
+  const parts = value.split('.');
+  if (parts.length !== 2) return { data: null, error: { code: 'UNAUTHORIZED', message: '请先登录管理账号' } };
+  const expected = b64url(crypto.createHmac('sha256', adminKey(state)).update(parts[0]).digest());
+  if (!safeEqual(parts[1], expected)) {
+    return { data: null, error: { code: 'UNAUTHORIZED', message: '登录已失效，请重新登录' } };
+  }
+  let payload = null;
+  try {
+    payload = JSON.parse(unb64url(parts[0]).toString('utf8'));
+  } catch (e) {}
+  if (!payload || payload.a !== state.meta.adminAccount || !safeEqual(payload.v, credentialFingerprint(state))) {
+    return { data: null, error: { code: 'UNAUTHORIZED', message: '登录已失效，请重新登录' } };
+  }
+  if (!Number.isFinite(payload.exp) || Date.now() > payload.exp) {
+    return { data: null, error: { code: 'UNAUTHORIZED', message: '登录已过期，请重新登录' } };
+  }
+  return { data: { account: state.meta.adminAccount }, error: null };
+}
+
+// 空库 / 老库元数据归一：补默认账号，并把历史明文密码升级为哈希。
+function ensureAdminMeta(state) {
+  let changed = false;
+  if (!state.meta || typeof state.meta !== 'object') {
+    state.meta = { seededAt: Date.now(), adminAccount: DEFAULT_ADMIN_ACCOUNT, adminPassword: '' };
+    changed = true;
+  }
+  if (typeof state.meta.adminAccount !== 'string' || !state.meta.adminAccount.trim()) {
+    state.meta.adminAccount = DEFAULT_ADMIN_ACCOUNT;
+    changed = true;
+  }
+  if (!state.meta.adminPassword) {
+    state.meta.adminPassword = hashPassword(DEFAULT_ADMIN_PASSWORD);
+    changed = true;
+  } else if (!String(state.meta.adminPassword).startsWith('scrypt$')) {
+    state.meta.adminPassword = hashPassword(String(state.meta.adminPassword));
+    changed = true;
+  }
+  return changed;
+}
 
 // 用 ImageMagick 生成 600px 缩略图（仅用于真机预览的 base64 内联；失败不影响主流程）
 function makeThumb(savedUrl) {
@@ -180,7 +300,11 @@ function buildSeedDb() {
   const b3Regions = [{ id: 'b3r1', name: '西岸美术馆' }];
 
   return {
-    meta: { seededAt: Date.now(), adminPassword: '888888' },
+    meta: {
+      seededAt: Date.now(),
+      adminAccount: DEFAULT_ADMIN_ACCOUNT,
+      adminPassword: hashPassword(DEFAULT_ADMIN_PASSWORD),
+    },
     users: [],
     banners: [
       {
@@ -237,7 +361,11 @@ function buildSeedDb() {
 // 历史 buildSeedDb() 不再被调用，演示数据不会在清空后自动回填。
 function buildEmptyDb() {
   return {
-    meta: { seededAt: Date.now(), adminPassword: '888888' },
+    meta: {
+      seededAt: Date.now(),
+      adminAccount: DEFAULT_ADMIN_ACCOUNT,
+      adminPassword: hashPassword(DEFAULT_ADMIN_PASSWORD),
+    },
     users: [],
     banners: [],
     pastEvents: [],
@@ -271,7 +399,9 @@ async function loadDb() {
     if (state) {
       const normalized = normalize(state);
       if (normalized) {
+        const metaChanged = ensureAdminMeta(normalized); // 老库：补默认账号、明文密码升级为哈希
         dbCache = normalized;
+        if (metaChanged) await persist(normalized);
         await migrateDataUrlImages(dbCache);
         return dbCache;
       }
@@ -388,19 +518,40 @@ async function loginByWeChat(payload) {
 }
 
 // ---------- 管理员用户管理（管理端 H5 维护） ----------
-// 用户列表（含管理员标识），供管理端绑定微信号
-async function listUsers() {
+// 用户列表（含管理员标识）：支持按 UID / 昵称搜索，UID 精确与前缀匹配优先。
+// 用户量大时无需遍历全部列表，默认只返回最近 20 位。
+function userMatchRank(user, keyword) {
+  const id = String(user.userId || '').toLowerCase();
+  const nickname = String(user.nickname || '').toLowerCase();
+  if (id === keyword) return 4;
+  if (id.startsWith(keyword)) return 3;
+  if (nickname.startsWith(keyword)) return 2;
+  if (id.indexOf(keyword) >= 0 || nickname.indexOf(keyword) >= 0) return 1;
+  return 0;
+}
+
+async function listUsers(keyword, limit) {
   const state = await loadDb();
-  const list = state.users
-    .map((u) => ({
-      userId: u.userId,
-      nickname: u.nickname,
-      avatar: u.avatar || '',
-      isAdmin: !!u.isAdmin,
-      createdAt: u.createdAt,
-    }))
-    .sort((a, b) => b.createdAt - a.createdAt);
-  return { data: list, error: null };
+  const kw = String(keyword || '').trim().toLowerCase();
+  let list = state.users.map((u) => ({
+    userId: u.userId,
+    nickname: u.nickname,
+    avatar: u.avatar || '',
+    isAdmin: !!u.isAdmin,
+    createdAt: u.createdAt,
+  }));
+  if (kw) {
+    list = list
+      .map((u) => ({ u, rank: userMatchRank(u, kw) }))
+      .filter((item) => item.rank > 0)
+      .sort((a, b) => b.rank - a.rank || b.u.createdAt - a.u.createdAt)
+      .map((item) => item.u);
+  } else {
+    list.sort((a, b) => b.createdAt - a.createdAt);
+  }
+  const max = Number(limit);
+  const size = Number.isFinite(max) && max > 0 ? Math.min(Math.floor(max), 200) : (kw ? 50 : 20);
+  return { data: list.slice(0, size), error: null };
 }
 
 // 设置 / 取消管理员
@@ -900,10 +1051,58 @@ async function saveNotice(notice) {
   return res.error ? res : { data: state.notice, error: null };
 }
 
-// ---------- 管理员 ----------
+// ---------- 管理员账号密码 ----------
+async function loginAdmin(payload) {
+  const state = await loadDb();
+  const account = String((payload && (payload.account || payload.username)) || '').trim();
+  const password = String((payload && payload.password) || '');
+  if (!account || !password) {
+    return { data: null, error: { code: 'INVALID_CREDENTIALS', message: '请输入管理员账号与密码' } };
+  }
+  if (!safeEqual(account, state.meta.adminAccount) || !verifyPassword(password, state.meta.adminPassword)) {
+    return { data: null, error: { code: 'WRONG_PASSWORD', message: '管理员账号或密码错误' } };
+  }
+  return {
+    data: { token: issueAdminToken(state), account: state.meta.adminAccount, unlocked: true },
+    error: null,
+  };
+}
+
+// 修改账号 / 密码：必须携带有效令牌并验证当前密码；新密码至少 6 位。
+async function changeAdminCredentials(payload, token) {
+  const state = await loadDb();
+  const session = await verifyAdminToken(token);
+  if (session.error) {
+    return { data: null, error: session.error };
+  }
+  const oldPassword = String((payload && payload.oldPassword) || '');
+  const newAccount = String((payload && (payload.newAccount || payload.account)) || '').trim();
+  const newPassword = String((payload && (payload.newPassword || payload.password)) || '');
+  const confirmPassword = payload && payload.confirmPassword !== undefined ? String(payload.confirmPassword) : '';
+  if (!verifyPassword(oldPassword, state.meta.adminPassword)) {
+    return { data: null, error: { code: 'WRONG_PASSWORD', message: '当前密码不正确' } };
+  }
+  if (!/^[A-Za-z0-9_.-]{3,32}$/.test(newAccount)) {
+    return { data: null, error: { code: 'INVALID_ACCOUNT', message: '账号需为 3-32 位字母、数字、下划线、点或短横线' } };
+  }
+  if (newPassword.length < 6 || newPassword.length > 64) {
+    return { data: null, error: { code: 'INVALID_PASSWORD', message: '新密码长度为 6-64 位' } };
+  }
+  if (confirmPassword && !safeEqual(confirmPassword, newPassword)) {
+    return { data: null, error: { code: 'PASSWORD_MISMATCH', message: '两次输入的新密码不一致' } };
+  }
+  state.meta.adminAccount = newAccount;
+  state.meta.adminPassword = hashPassword(newPassword);
+  const res = await saveDb(state);
+  if (res.error) return res;
+  // 密钥随账号密码变化，旧令牌立即失效，返回新令牌给管理端。
+  return { data: { token: issueAdminToken(state), account: newAccount }, error: null };
+}
+
+// 兼容旧调用方（内部已统一走 loginAdmin）
 async function checkAdminPassword(pw) {
   const state = await loadDb();
-  return pw === state.meta.adminPassword;
+  return verifyPassword(pw, state.meta.adminPassword);
 }
 
 module.exports = {
@@ -941,6 +1140,9 @@ module.exports = {
   loginByWeChat,
   listUsers,
   setUserAdmin,
+  loginAdmin,
+  verifyAdminToken,
+  changeAdminCredentials,
   checkAdminPassword,
   getNotice,
   saveNotice,

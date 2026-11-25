@@ -11,9 +11,11 @@ const CONFIG_FILE = path.join(__dirname, '..', 'config.json');
 async function main() {
   await db.init(); // 仅 CREATE TABLE IF NOT EXISTS + SELECT 1，不删除数据
   let adminPassword = '888888';
+  let adminAccount = 'admin';
   try {
     const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
     if (cfg.adminPassword) adminPassword = String(cfg.adminPassword);
+    if (cfg.adminAccount) adminAccount = String(cfg.adminAccount);
   } catch (e) {}
 
   const mysql = require('mysql2/promise');
@@ -26,7 +28,7 @@ async function main() {
     database: raw.database,
   });
   try {
-    const [rows] = await conn.execute('SELECT id, admin_password FROM meta WHERE id = 1');
+    const [rows] = await conn.execute('SELECT id, admin_password, admin_account FROM meta WHERE id = 1');
     if (rows.length) {
       console.log('meta 已存在（id=1），未做任何修改。');
       return;
@@ -35,8 +37,8 @@ async function main() {
       'SELECT (SELECT COUNT(*) FROM users) u,(SELECT COUNT(*) FROM banners) b,(SELECT COUNT(*) FROM bookings) k,(SELECT COUNT(*) FROM past_events) p,(SELECT COUNT(*) FROM addresses) a,(SELECT COUNT(*) FROM notice) n'
     );
     await conn.execute(
-      'INSERT INTO meta (id, seeded_at, admin_password) VALUES (1, ?, ?)',
-      [Date.now(), adminPassword]
+      'INSERT INTO meta (id, seeded_at, admin_password, admin_account) VALUES (1, ?, ?, ?)',
+      [Date.now(), adminPassword, adminAccount]
     );
     const [after] = await conn.execute(
       'SELECT (SELECT COUNT(*) FROM users) u,(SELECT COUNT(*) FROM banners) b,(SELECT COUNT(*) FROM bookings) k,(SELECT COUNT(*) FROM past_events) p,(SELECT COUNT(*) FROM addresses) a,(SELECT COUNT(*) FROM notice) n'

@@ -9,6 +9,7 @@
     <image class="user-avatar" src="{{avatarSrc}}" mode="aspectFill" />
     <view class="user-main">
       <text class="user-name">{{displayNickname}}</text>
+      <text class="user-uid">{{displayUid}}</text>
     </view>
     <text class="user-arrow" wx:if="{{!user}}">一键登录 ›</text>
     <text class="user-arrow" wx:else>编辑资料 ›</text>

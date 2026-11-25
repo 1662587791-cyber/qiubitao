@@ -77,7 +77,7 @@ function send(res, status, body, contentType) {
     'Content-Type': contentType || 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Token, Authorization',
   });
   res.end(data);
 }
@@ -109,6 +109,28 @@ function readBody(req) {
   });
 }
 
+// ---------- 管理端鉴权 ----------
+function getAdminToken(req) {
+  const direct = req.headers['x-admin-token'];
+  if (direct) return String(direct);
+  const auth = req.headers.authorization || '';
+  const matched = /^Bearer\s+(.+)$/i.exec(String(auth));
+  return matched ? matched[1] : '';
+}
+
+// 仅对管理端专用接口鉴权；小程序用户端接口（登录、预约、地址、扫码核销等）保持原有行为。
+function isAdminApi(pathname, method, parts, query) {
+  if (pathname.startsWith('/api/admin/') && pathname !== '/api/admin/login') return true;
+  if (pathname === '/api/banners/all') return true;
+  if (pathname === '/api/banners' && method !== 'GET') return true;
+  if (parts[1] === 'banners' && parts.length >= 3 && method !== 'GET') return true;
+  if (pathname === '/api/bookings' && method === 'GET' && !query.has('userId')) return true;
+  if (parts[1] === 'bookings' && parts[3] === 'checkin' && method === 'POST') return true;
+  if (pathname === '/api/past-events' && method !== 'GET') return true;
+  if (pathname === '/api/notice' && method === 'POST') return true;
+  return false;
+}
+
 // ---------- API 路由 ----------
 async function handleApi(req, res, pathname, query) {
   const method = req.method;
@@ -117,18 +139,40 @@ async function handleApi(req, res, pathname, query) {
   if (body === null) {
     return fail(res, { code: 'INVALID_JSON', message: '请求体 JSON 解析失败' });
   }
+  const adminToken = getAdminToken(req);
 
   // 健康检查
   if (pathname === '/api/ping') return ok(res, { pong: true, now: Date.now() });
 
-  // 管理员登录
-  if (pathname === '/api/admin/login' && method === 'POST') {
-    if (await store.checkAdminPassword(body.password)) return ok(res, { unlocked: true });
-    return fail(res, { code: 'WRONG_PASSWORD', message: '管理员密码错误' });
+  // 管理端专用接口：校验账号密码登录令牌（不依赖前端隐藏页面）
+  if (isAdminApi(pathname, method, parts, query)) {
+    const session = await store.verifyAdminToken(adminToken);
+    if (session.error) return fail(res, session.error);
+    req.adminAccount = session.data.account;
   }
 
-  // 管理员用户管理：用户列表（含管理员标识）与设置/取消管理员
-  if (pathname === '/api/admin/users' && method === 'GET') return ok(res, (await store.listUsers()).data);
+  // 管理员登录（账号 + 密码）
+  if (pathname === '/api/admin/login' && method === 'POST') {
+    const result = await store.loginAdmin(body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 登录状态校验：管理端刷新页面后凭本地令牌恢复会话
+  if (pathname === '/api/admin/session' && method === 'GET') {
+    return ok(res, { account: req.adminAccount || '' });
+  }
+
+  // 修改管理员账号与密码
+  if (pathname === '/api/admin/credentials/change' && method === 'POST') {
+    const result = await store.changeAdminCredentials(body, adminToken);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 管理员用户管理：按 UID / 昵称搜索用户、设置/取消管理员
+  if (pathname === '/api/admin/users' && method === 'GET') {
+    const result = await store.listUsers(query.get('keyword') || '', query.get('limit'));
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
   if (pathname === '/api/admin/users/set-admin' && method === 'POST') {
     const result = await store.setUserAdmin(body.userId, body.isAdmin);
     return result.error ? fail(res, result.error) : ok(res, result.data);
@@ -344,7 +388,7 @@ async function main() {
     console.log('===========================================');
     console.log('  快闪活动预约系统 · 后端已启动');
     console.log('  REST API   : http://127.0.0.1:' + PORT + '/api/ping');
-    console.log('  管理端 H5  : http://127.0.0.1:' + PORT + '/   （管理员密码 888888）');
+    console.log('  管理端 H5  : http://127.0.0.1:' + PORT + '/   （初始账号 admin / 密码 888888，登录后请修改）');
     console.log('  数据存储   : MySQL 已连接（仅 MySQL 持久化）');
     // 列出局域网地址：手机真机调试时把它填入小程序 utils/store.js 的 LAN_BASES
     const os = require('os');

@@ -6,9 +6,18 @@ const BASE = (process.env.TEST_BASE || 'http://127.0.0.1:3000').replace(/\/+$/, 
 
 let passed = 0;
 const summary = [];
+// 默认使用部署初始账号；如已自行改过密码，可用环境变量覆盖。
+const ADMIN_INITIAL = {
+  account: process.env.TEST_ADMIN_ACCOUNT || 'admin',
+  password: process.env.TEST_ADMIN_PASSWORD || '888888',
+};
+let ADMIN = Object.assign({}, ADMIN_INITIAL);
+let ADMIN_TOKEN = '';
 
-async function api(method, path, body) {
+async function api(method, path, body, token) {
+  const authToken = token === undefined ? ADMIN_TOKEN : token;
   const opt = { method, headers: { 'Content-Type': 'application/json' } };
+  if (authToken) opt.headers['X-Admin-Token'] = authToken;
   if (body !== undefined) opt.body = JSON.stringify(body);
   const resp = await fetch(BASE + path, opt);
   if (!resp.ok) throw new Error('HTTP ' + resp.status + ' ' + path);
@@ -21,9 +30,9 @@ async function api(method, path, body) {
   return json.data;
 }
 
-async function expectError(code, method, path, body) {
+async function expectError(code, method, path, body, token) {
   try {
-    await api(method, path, body);
+    await api(method, path, body, token);
   } catch (e) {
     if (e.code === code) return;
     throw new Error('期望错误码 ' + code + '，实际为 ' + e.code);
@@ -69,12 +78,20 @@ async function main() {
     return 'pong=true';
   });
 
-  await step('管理员登录（正确密码）', async () => {
-    const d = await api('POST', '/api/admin/login', { password: '888888' });
-    assert(d.unlocked === true, 'unlocked 不是 true');
+  await step('管理员登录（账号 + 密码）', async () => {
+    const d = await api('POST', '/api/admin/login', { account: ADMIN.account, password: ADMIN.password }, null);
+    assert(d.unlocked === true && d.token, '未返回登录令牌');
+    ADMIN_TOKEN = d.token;
+    return 'account=' + d.account;
   });
   await step('管理员登录（错误密码被拒绝）', async () => {
-    await expectError('WRONG_PASSWORD', 'POST', '/api/admin/login', { password: 'wrong-password' });
+    await expectError('WRONG_PASSWORD', 'POST', '/api/admin/login', { account: ADMIN.account, password: 'wrong-password' }, null);
+  });
+  await step('管理员登录（错误账号被拒绝）', async () => {
+    await expectError('WRONG_PASSWORD', 'POST', '/api/admin/login', { account: 'no_such_admin', password: ADMIN.password }, null);
+  });
+  await step('管理端接口未登录被拦截', async () => {
+    await expectError('UNAUTHORIZED', 'GET', '/api/admin/users', undefined, null);
   });
 
   await step('创建用户', async () => {
@@ -94,6 +111,13 @@ async function main() {
   await step('管理员用户列表', async () => {
     const d = await api('GET', '/api/admin/users');
     assert(Array.isArray(d) && d.some((u) => u.userId === userId), '列表中没有新用户');
+  });
+  await step('按 UID 搜索用户', async () => {
+    const d = await api('GET', '/api/admin/users?keyword=' + encodeURIComponent(userId) + '&limit=10');
+    assert(Array.isArray(d) && d.some((u) => u.userId === userId), '完整 UID 搜索未找到用户');
+    const partial = await api('GET', '/api/admin/users?keyword=' + encodeURIComponent(userId.slice(0, 8)));
+    assert(Array.isArray(partial) && partial.some((u) => u.userId === userId), 'UID 前缀搜索未找到用户');
+    return '完整 UID 与前缀搜索均命中';
   });
   await step('设置管理员', async () => {
     const d = await api('POST', '/api/admin/users/set-admin', { userId, isAdmin: true });
@@ -264,6 +288,42 @@ async function main() {
     const all = await api('GET', '/api/banners/all');
     assert(!all.some((b) => b.id === bannerId), '活动删除未生效');
   });
+  await step('修改管理员账号密码、旧令牌失效并还原', async () => {
+    const oldToken = ADMIN_TOKEN;
+    const tempAccount = 'tmp_' + tag;
+    const tempPassword = 'Tmp_' + tag;
+    let changed = false;
+    try {
+      const r = await api('POST', '/api/admin/credentials/change', {
+        newAccount: tempAccount,
+        oldPassword: ADMIN.password,
+        newPassword: tempPassword,
+        confirmPassword: tempPassword,
+      });
+      assert(r.token && r.account === tempAccount, '修改后未返回新令牌');
+      ADMIN_TOKEN = r.token;
+      ADMIN.account = tempAccount;
+      ADMIN.password = tempPassword;
+      changed = true;
+      await expectError('UNAUTHORIZED', 'GET', '/api/admin/users', undefined, oldToken);
+      return '新令牌可用，旧令牌已失效';
+    } finally {
+      // 无论断言是否通过，都把测试账号密码还原，避免影响后续使用。
+      if (changed) {
+        const r = await api('POST', '/api/admin/credentials/change', {
+          newAccount: ADMIN_INITIAL.account,
+          oldPassword: ADMIN.password,
+          newPassword: ADMIN_INITIAL.password,
+          confirmPassword: ADMIN_INITIAL.password,
+        });
+        ADMIN_TOKEN = r.token;
+        ADMIN = Object.assign({}, ADMIN_INITIAL);
+        const login = await api('POST', '/api/admin/login', { account: ADMIN.account, password: ADMIN.password }, null);
+        ADMIN_TOKEN = login.token;
+      }
+    }
+  });
+
   await step('最终健康检查', async () => {
     const d = await api('GET', '/api/ping');
     assert(d.pong === true, 'pong 不是 true');

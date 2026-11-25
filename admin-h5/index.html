@@ -92,6 +92,13 @@ input:focus, textarea:focus { border-color: var(--primary); background: #fff; }
 .gate { max-width: 420px; margin: 12vh auto 0; text-align: center; padding: 40px 32px; }
 .gate h1 { font-size: 22px; margin-bottom: 8px; }
 .gate p { color: var(--text-muted); font-size: 13px; margin-bottom: 24px; }
+.gate-error { color: var(--red); font-size: 12px; min-height: 18px; margin: -8px 0 10px; text-align: left; }
+/* UID：紧贴昵称下方，与昵称左对齐 */
+.uid-text { display: block; color: var(--text-muted); font-size: 12px; margin-top: 6px; word-break: break-all; text-align: left; }
+.admin-search-row { display: flex; gap: 10px; margin-top: 10px; }
+.admin-search-row .btn { flex-shrink: 0; }
+.account-current { background: var(--bg); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; color: var(--text-sub); }
+.account-current b { color: var(--text); }
 /* 统计 */
 .stat-grid { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
 .stat-chip { background: var(--bg); border-radius: 10px; padding: 8px 12px; font-size: 12px; color: var(--text-sub); }
@@ -254,21 +261,50 @@ input:focus, textarea:focus { border-color: var(--primary); background: #fff; }
 'use strict';
 // ================= 数据层（前后端分离版）：全部通过 REST API 调用后端 server/，与小程序用户端共用同一数据库 =================
 const API_BASE = ''; // 同源：后端同时托管本页面，跨域部署时可改为 http://127.0.0.1:3000
+const TOKEN_KEY = 'fe_admin_token_v1'; // 管理端登录令牌（账号密码验证通过后由后端签发）
 const TIME_PRESETS = ['08:00-09:00','09:00-10:00','10:00-11:00','11:00-12:00','12:00-13:00','13:00-14:00','14:00-15:00','15:00-16:00','16:00-17:00','17:00-18:00','18:00-19:00','19:00-20:00','20:00-21:00','21:00-22:00'];
 const STATUS_LABELS = { booked: '未核销', checked: '已核销', canceled: '已取消' };
 
 function apiRaw(method, path, body) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (state.token) headers['X-Admin-Token'] = state.token;
   return fetch(API_BASE + path, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
-  }).then((res) => res.json());
+  }).then((res) => res.json()).then((res) => {
+    if (res && res.error && res.error.code === 'UNAUTHORIZED') {
+      // 先记录原状态：clearAdminSession 会把 authed 置 false，之后再判断会漏掉切回登录门
+      const wasAuthed = state.authed || state.checking;
+      clearAdminSession();
+      if (wasAuthed) showGate('登录已失效，请重新输入账号密码');
+    }
+    return res;
+  });
+}
+
+function clearAdminSession() {
+  state.token = '';
+  state.account = '';
+  state.authed = false;
+  try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+}
+
+function showGate(message) {
+  state.checking = false;
+  render();
+  if (message) {
+    const el = document.getElementById('gateError');
+    if (el) el.textContent = message;
+  }
 }
 
 function api(method, path, body) {
   return apiRaw(method, path, body).then((res) => {
     if (res && res.error) {
-      toast(res.error.message || '操作失败');
+      // 登录失效由 apiRaw 统一切回登录门，不重复弹提示
+      if (res.error.code !== 'UNAUTHORIZED') toast(res.error.message || '操作失败');
       throw new Error(res.error.message || 'error');
     }
     return res.data;
@@ -287,7 +323,14 @@ function todayStr() { return dateStr(0); }
 
 // ================= 应用状态 =================
 const state = {
-  view: 'bench', // bench | acts | actConfig | actDetail | past | orders | notice
+  view: 'bench', // bench | acts | actConfig | actDetail | past | notice | admins | account
+  // 管理端登录态：未验证通过前不渲染任何管理数据
+  authed: false,
+  checking: true,
+  token: '',
+  account: '',
+  // 管理员模块搜索关键词与结果
+  adminKeyword: '',
   bannerId: '',
   benchFilter: 'booked',
   cfg: { regionId: '', regionLabel: '', date: todayStr(), selected: {}, custom: '', capacity: '20', price: '' },
@@ -319,10 +362,11 @@ function toast(msg, ok) {
 // ================= 视图渲染 =================
 // mode: 'keep' 保持当前滚动位置（勾选、切换选项时使用，避免页面跳回顶部）；'top' 回到顶部（页面跳转时使用）
 function render(mode) {
+  if (!state.authed) { renderGate(); return; }
   const sy = window.scrollY;
   const app = document.getElementById('app');
   const views = {
-    bench: '工作台', acts: '活动管理', past: '往期活动', notice: '预约须知', admins: '管理员',
+    bench: '工作台', acts: '活动管理', past: '往期活动', notice: '预约须知', admins: '管理员', account: '账号设置',
   };
   let body = '';
   if (state.view === 'bench') body = viewBenchShell();
@@ -332,6 +376,7 @@ function render(mode) {
   else if (state.view === 'past') body = viewPastShell();
   else if (state.view === 'notice') body = viewNoticeShell();
   else if (state.view === 'admins') body = viewAdminsShell();
+  else if (state.view === 'account') body = viewAccountShell();
   const isSub = state.view === 'actConfig' || state.view === 'actDetail';
   app.innerHTML =
     '<div class="wrap">' +
@@ -341,7 +386,7 @@ function render(mode) {
   // 渲染骨架后异步填充数据
   const fillers = {
     bench: viewBench, acts: viewActs, actConfig: viewActConfig, actDetail: viewActDetail,
-    past: viewPast, notice: viewNotice, admins: viewAdmins,
+    past: viewPast, notice: viewNotice, admins: viewAdmins, account: viewAccount,
   };
   const host = document.getElementById('view-body');
   const restoreScroll = () => {
@@ -358,6 +403,83 @@ function render(mode) {
     }).catch(() => {});
   }
 }
+
+// ---------- 管理端登录门 ----------
+function renderGate() {
+  const app = document.getElementById('app');
+  const inner = state.checking
+    ? '<div class="empty">正在验证登录状态…</div>'
+    : '<h1>管理端登录</h1>' +
+      '<p>请输入管理员账号与密码后查看管理数据</p>' +
+      '<div class="form-item"><label class="form-label">账号</label><input type="text" id="gateAccount" autocomplete="username" placeholder="管理员账号"></div>' +
+      '<div class="form-item"><label class="form-label">密码</label><input type="password" id="gatePassword" autocomplete="current-password" placeholder="管理员密码" onkeydown="if (event.key === \'Enter\') adminLogin()"></div>' +
+      '<div id="gateError" class="gate-error"></div>' +
+      '<button class="btn btn-primary" style="width:100%" onclick="adminLogin()">登录</button>' +
+      '<div class="hint" style="margin-top:14px">初始账号 admin / 初始密码 888888；登录后请到「账号设置」修改。</div>';
+  app.innerHTML = '<div class="wrap"><div class="card gate">' + inner + '</div></div>';
+}
+
+function gateError(msg) {
+  const el = document.getElementById('gateError');
+  if (el) el.textContent = msg;
+}
+
+function adminLogin() {
+  const accountEl = document.getElementById('gateAccount');
+  const passwordEl = document.getElementById('gatePassword');
+  const account = accountEl ? accountEl.value.trim() : '';
+  const password = passwordEl ? passwordEl.value : '';
+  if (!account || !password) { gateError('请输入管理员账号和密码'); return; }
+  apiRaw('POST', '/api/admin/login', { account, password }).then((res) => {
+    if (!res || res.error) {
+      gateError((res && res.error && res.error.message) || '账号或密码错误');
+      return;
+    }
+    state.token = res.data.token;
+    state.account = res.data.account;
+    state.authed = true;
+    state.checking = false;
+    try { localStorage.setItem(TOKEN_KEY, state.token); } catch (e) {}
+    state.view = 'bench';
+    resetAdminHistory();
+    render('top');
+  }).catch(() => gateError('无法连接后端服务，请确认服务已启动'));
+}
+
+function resetAdminHistory() {
+  viewStack.length = 0;
+  viewStack.push({ view: 'bench', title: '快闪活动预约 · H5 管理端' });
+  curTitle = '快闪活动预约 · H5 管理端';
+  document.title = curTitle;
+  history.replaceState({ feView: 'bench' }, '');
+}
+
+// 页面加载：本地有令牌则先验签，验签通过才进入管理界面
+function bootstrap() {
+  render();
+  let token = '';
+  try { token = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) {}
+  if (!token) { state.checking = false; render(); return; }
+  state.token = token;
+  apiRaw('GET', '/api/admin/session').then((res) => {
+    if (res && !res.error) {
+      state.authed = true;
+      state.account = (res.data && res.data.account) || '';
+      state.checking = false;
+      resetAdminHistory();
+      render('top');
+    } else {
+      clearAdminSession();
+      state.checking = false;
+      render();
+    }
+  }).catch(() => {
+    clearAdminSession();
+    state.checking = false;
+    render();
+  });
+}
+
 function navHtml(views) {
   return '<div class="nav">' + Object.keys(views).map((k) =>
     '<button class="nav-item ' + (state.view === k ? 'active' : '') + '" onclick="go(\'' + k + '\')">' + views[k] + '</button>'
@@ -368,6 +490,7 @@ const viewStack = [{ view: 'bench', title: '快闪活动预约 · H5 管理端' 
 let curTitle = '快闪活动预约 · H5 管理端';
 
 function go(view, bannerId) {
+  if (!state.authed) return;
   state.view = view;
   if (bannerId !== undefined) state.bannerId = bannerId;
   if (view === 'actConfig') resetCfg();
@@ -389,6 +512,7 @@ function setStackTitle(title) {
 
 // 返回键：回到上一层视图；已在最顶层则退出 web-view（回到用户中心）
 window.addEventListener('popstate', function () {
+  if (!state.authed) return;
   if (viewStack.length > 1) {
     viewStack.pop();
     const top = viewStack[viewStack.length - 1];
@@ -801,32 +925,125 @@ function removeQuestion(id) {
   }).catch(() => {});
 }
 
-// ---------- 管理员（绑定微信号：把注册用户设为管理员） ----------
+// ---------- 管理员（按 UID / 昵称搜索后设置管理员） ----------
 function viewAdminsShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
-async function viewAdmins() {
-  const users = await api('GET', '/api/admin/users');
-  const rows = users.map((u) =>
+
+function adminSearchCardHtml() {
+  return '<div class="card"><div class="card-title">管理员</div>' +
+    '<input type="text" id="adminSearch" placeholder="输入用户 UID 或昵称搜索" value="' + esc(state.adminKeyword) + '" oninput="state.adminKeyword=this.value" onkeydown="if (event.key === \'Enter\') searchAdmins()">' +
+    '<div class="admin-search-row">' +
+    '<button class="btn btn-primary btn-sm" onclick="searchAdmins()">搜索用户</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="clearAdminSearch()">最近用户</button>' +
+    '</div><div class="hint">输入用户使用过的 UID 可精确找到对应用户并设为管理员；未输入时显示最近 20 位用户。</div></div>';
+}
+
+function adminResultsHtml(users) {
+  const rows = (users || []).map((u) =>
     '<div class="card"><div class="act-row">' +
     '<div class="thumb" style="border-radius:50%">' + (imgSrc(u.avatar) ? '<img src="' + esc(u.avatar) + '" style="width:100%;height:100%;object-fit:cover">' : '无头像') + '</div>' +
     '<div class="act-info"><div class="act-title">' + esc(u.nickname) +
     (u.isAdmin ? '<span class="tag tag-checked" style="margin-left:8px">管理员</span>' : '') + '</div>' +
-    '<div class="sub">' + esc(u.userId) + '</div></div>' +
+    '<div class="uid-text">UID：' + esc(u.userId) + '</div></div>' +
     '<button class="btn ' + (u.isAdmin ? 'btn-danger' : 'btn-ghost') + ' btn-sm" style="flex-shrink:0" onclick="toggleAdmin(\'' + esc(u.userId) + '\', ' + (!u.isAdmin) + ')">' +
     (u.isAdmin ? '取消管理员' : '设为管理员') + '</button>' +
     '</div></div>'
   ).join('');
-  return rows || '<div class="card"><div class="empty">暂无用户：用户在小程序端一键登录后会出现在这里</div></div>';
+  return rows || '<div class="card"><div class="empty">' +
+    (state.adminKeyword.trim() ? '未找到匹配的用户，请检查 UID 是否完整' : '暂无用户：用户在小程序端一键登录后会出现在这里') +
+    '</div></div>';
 }
+
+function fetchAdminUsers(keyword) {
+  const kw = String(keyword || '').trim();
+  return api('GET', '/api/admin/users?keyword=' + encodeURIComponent(kw) + '&limit=' + (kw ? 50 : 20));
+}
+
+async function viewAdmins() {
+  const users = await fetchAdminUsers(state.adminKeyword);
+  return adminSearchCardHtml() + '<div id="admin-results">' + adminResultsHtml(users) + '</div>';
+}
+
+// 搜索时只替换结果区，保留搜索框焦点与输入内容
+function refreshAdminResults() {
+  const host = document.getElementById('admin-results');
+  if (!host) { render(); return; }
+  host.innerHTML = '<div class="card"><div class="empty">搜索中…</div></div>';
+  fetchAdminUsers(state.adminKeyword).then((users) => {
+    if (document.getElementById('admin-results') === host) host.innerHTML = adminResultsHtml(users);
+  }).catch(() => {});
+}
+
+function searchAdmins() {
+  const el = document.getElementById('adminSearch');
+  state.adminKeyword = el ? el.value : '';
+  refreshAdminResults();
+}
+
+function clearAdminSearch() {
+  state.adminKeyword = '';
+  const el = document.getElementById('adminSearch');
+  if (el) el.value = '';
+  refreshAdminResults();
+}
+
 function toggleAdmin(userId, v) {
   api('POST', '/api/admin/users/set-admin', { userId: userId, isAdmin: v }).then(() => {
-    render();
+    if (state.view === 'admins') refreshAdminResults();
+    else render();
     toast(v ? '已设为管理员' : '已取消管理员', true);
   }).catch(() => {});
 }
 
+// ---------- 账号设置（修改管理员账号与密码） ----------
+function viewAccountShell() { return '<div id="view-body"><div class="card"><div class="empty">加载中…</div></div></div>'; }
+async function viewAccount() {
+  return '<div class="card"><div class="card-title">账号设置</div>' +
+    '<div class="account-current">当前账号：<b>' + esc(state.account) + '</b></div>' +
+    '<div class="form-item"><span class="form-label">新账号（3-32 位字母、数字、下划线、点或短横线）</span>' +
+    '<input type="text" id="newAdminAccount" value="' + esc(state.account) + '"></div>' +
+    '<div class="form-item"><span class="form-label">当前密码</span>' +
+    '<input type="password" id="oldAdminPassword" placeholder="请输入当前密码"></div>' +
+    '<div class="form-two">' +
+    '<div class="form-item form-half"><span class="form-label">新密码（至少 6 位）</span><input type="password" id="newAdminPassword" placeholder="新密码"></div>' +
+    '<div class="form-item form-half"><span class="form-label">确认新密码</span><input type="password" id="confirmAdminPassword" placeholder="再次输入"></div>' +
+    '</div>' +
+    '<button class="btn btn-primary" style="width:100%" onclick="changeAdminCredentials()">保存账号密码</button>' +
+    '<div class="hint">修改成功后旧登录立即失效，下次进入管理端请使用新账号密码。</div></div>' +
+    '<div class="card"><button class="btn btn-ghost" style="width:100%" onclick="adminLogout()">退出登录</button></div>';
+}
+
+function changeAdminCredentials() {
+  const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  const newAccount = val('newAdminAccount');
+  const oldPassword = val('oldAdminPassword');
+  const newPassword = val('newAdminPassword');
+  const confirmPassword = val('confirmAdminPassword');
+  if (!/^[A-Za-z0-9_.-]{3,32}$/.test(newAccount)) { toast('账号格式不正确'); return; }
+  if (!oldPassword) { toast('请输入当前密码'); return; }
+  if (newPassword.length < 6) { toast('新密码至少 6 位'); return; }
+  if (newPassword !== confirmPassword) { toast('两次输入的新密码不一致'); return; }
+  api('POST', '/api/admin/credentials/change', {
+    newAccount, oldPassword, newPassword, confirmPassword,
+  }).then((res) => {
+    state.token = res.token;
+    state.account = res.account;
+    try { localStorage.setItem(TOKEN_KEY, state.token); } catch (e) {}
+    toast('账号密码已更新', true);
+    render('top');
+  }).catch(() => {});
+}
+
+function adminLogout() {
+  clearAdminSession();
+  state.view = 'bench';
+  state.adminKeyword = '';
+  resetAdminHistory();
+  render();
+}
+
 // 用 replaceState 锚定初始历史条目（不新增历史），与 viewStack 的基准一一对应
 history.replaceState({ feView: 'bench' }, '');
-render();
+bootstrap();
 </script>
 </body>
 </html>

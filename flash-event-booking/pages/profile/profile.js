@@ -16,6 +16,8 @@ Page({
     user: null,
     avatarSrc: DEFAULT_AVATAR,
     displayNickname: '未登录',
+    // UID 固定在昵称正下方，与管理端搜索框使用的 userId 保持一致
+    displayUid: '登录后显示 UID',
 
     // 三分栏计数（仅展示数量，预约详情在预约订单页查看）
     filters: FILTERS,
@@ -74,6 +76,7 @@ Page({
         counts: { booked: 0, checked: 0, canceled: 0 },
         avatarSrc: DEFAULT_AVATAR,
         displayNickname: '未登录',
+        displayUid: '登录后显示 UID',
       });
       return;
     }
@@ -88,6 +91,7 @@ Page({
         counts,
         avatarSrc: user && user.avatar ? user.avatar : DEFAULT_AVATAR,
         displayNickname: user && user.nickname ? user.nickname : '未登录',
+        displayUid: user && user.userId ? 'UID：' + user.userId : '登录后显示 UID',
       });
       // 查询服务端管理员标识：被管理端设为管理员的用户，展示「后台管理」与「扫码核销」入口
       store.getRemoteUser(user.userId).then((res) => {

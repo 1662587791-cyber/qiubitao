@@ -59,7 +59,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (
     id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
     seeded_at BIGINT NOT NULL,
-    admin_password VARCHAR(255) NOT NULL
+    admin_password VARCHAR(255) NOT NULL,
+    admin_account VARCHAR(191) NOT NULL DEFAULT 'admin'
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS users (
     user_id VARCHAR(191) NOT NULL PRIMARY KEY,
@@ -121,8 +122,24 @@ const SCHEMA = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
+// 老库兼容：已存在的 meta 表通过 CREATE TABLE IF NOT EXISTS 不会补列，
+// 这里按 information_schema 检查结果幂等追加管理员账号列，不触碰任何业务数据。
+async function ensureMetaColumns() {
+  const [rows] = await pool.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'meta'"
+  );
+  const names = new Set((rows || []).map((r) => r.COLUMN_NAME));
+  if (!names.has('admin_account')) {
+    await pool.query(
+      "ALTER TABLE meta ADD COLUMN admin_account VARCHAR(191) NOT NULL DEFAULT 'admin' AFTER admin_password"
+    );
+    console.log('[mysql] meta 表已补充 admin_account 列（默认账号 admin）');
+  }
+}
+
 async function ensureSchema() {
   for (const sql of SCHEMA) await pool.query(sql);
+  await ensureMetaColumns();
 }
 
 // 初始化：测试连接并确保表存在。任何配置/连接失败都直接抛出，禁止静默降级。
@@ -174,7 +191,7 @@ async function loadState() {
   const conn = await pool.getConnection();
   try {
     const [metaRows] = await conn.execute(
-      'SELECT seeded_at, admin_password FROM meta WHERE id = 1'
+      'SELECT seeded_at, admin_password, admin_account FROM meta WHERE id = 1'
     );
     if (!metaRows.length) return null;
     const meta = metaRows[0];
@@ -206,6 +223,7 @@ async function loadState() {
       meta: {
         seededAt: num(meta.seeded_at),
         adminPassword: meta.admin_password,
+        adminAccount: meta.admin_account || 'admin',
       },
       users: userRows.map((u) => ({
         userId: u.user_id,
@@ -307,8 +325,12 @@ async function saveState(state) {
 
     if (state.meta) {
       await conn.execute(
-        'INSERT INTO meta (id, seeded_at, admin_password) VALUES (1, ?, ?)',
-        [num(state.meta.seededAt), String(state.meta.adminPassword || '')]
+        'INSERT INTO meta (id, seeded_at, admin_password, admin_account) VALUES (1, ?, ?, ?)',
+        [
+          num(state.meta.seededAt),
+          String(state.meta.adminPassword || ''),
+          String(state.meta.adminAccount || 'admin'),
+        ]
       );
     }
     for (const u of state.users || []) {
@@ -451,8 +473,12 @@ async function importStateIdempotent(state) {
     await conn.beginTransaction();
     if (state.meta) {
       await conn.execute(
-        'INSERT IGNORE INTO meta (id, seeded_at, admin_password) VALUES (1, ?, ?)',
-        [num(state.meta.seededAt), String(state.meta.adminPassword || '')]
+        'INSERT IGNORE INTO meta (id, seeded_at, admin_password, admin_account) VALUES (1, ?, ?, ?)',
+        [
+          num(state.meta.seededAt),
+          String(state.meta.adminPassword || ''),
+          String(state.meta.adminAccount || 'admin'),
+        ]
       );
     }
     for (const u of state.users || []) {

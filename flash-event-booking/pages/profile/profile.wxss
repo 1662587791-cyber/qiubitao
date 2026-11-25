@@ -64,6 +64,17 @@ page {
   color: #1f2329;
 }
 
+/* UID：昵称正下方，与昵称左对齐；较长 UID 自动换行完整显示 */
+.user-uid {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  line-height: 1.4;
+  color: #9aa0a6;
+  text-align: left;
+  word-break: break-all;
+}
+
 .user-arrow {
   font-size: 26rpx;
   color: #0e0d0d;
