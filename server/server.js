@@ -124,10 +124,13 @@ function isAdminApi(pathname, method, parts, query) {
   if (pathname === '/api/banners/all') return true;
   if (pathname === '/api/banners' && method !== 'GET') return true;
   if (parts[1] === 'banners' && parts.length >= 3 && method !== 'GET') return true;
-  if (pathname === '/api/bookings' && method === 'GET' && !query.has('userId')) return true;
+  if (pathname === '/api/bookings' && method === 'GET' && !query.has('uid')) return true;
   if (parts[1] === 'bookings' && parts[3] === 'checkin' && method === 'POST') return true;
+  if (parts[1] === 'bookings' && parts[3] === 'refund' && method === 'POST') return true;
   if (pathname === '/api/past-events' && method !== 'GET') return true;
-  if (pathname === '/api/notice' && method === 'POST') return true;
+  // 套餐增删改、按活动须知保存均为管理端操作（parts[1]==='banners' 的非 GET 已覆盖，此处显式兜底）
+  if (parts[1] === 'banners' && (parts[3] === 'packages' || parts[3] === 'notice') && method !== 'GET') return true;
+  if (pathname === '/api/notice' && method === 'POST') return true; // 兼容旧路径：仍要求鉴权，但路由已废弃
   return false;
 }
 
@@ -170,15 +173,24 @@ async function handleApi(req, res, pathname, query) {
 
   // 管理员用户管理：按 UID / 昵称搜索用户、设置/取消管理员
   if (pathname === '/api/admin/users' && method === 'GET') {
-    const result = await store.listUsers(query.get('keyword') || '', query.get('limit'));
+    const result = await store.listUsers(
+      query.get('keyword') || '',
+      query.get('limit'),
+      query.get('onlyAdmins') === '1'
+    );
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  // 工作台订单搜索：按姓名 / 身份证号查找（管理端专用，所有 /api/admin/ 路径已鉴权）
+  if (pathname === '/api/admin/bookings/search' && method === 'GET') {
+    const result = await store.searchBookings(query.get('keyword') || '');
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
   if (pathname === '/api/admin/users/set-admin' && method === 'POST') {
-    const result = await store.setUserAdmin(body.userId, body.isAdmin);
+    const result = await store.setUserAdmin(body.uid, body.isAdmin);
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
 
-  // 微信登录：code → openid → 稳定 userId（同一微信号跨设备数据互通）
+  // 微信登录：code → openid → 绑定 UID（同一微信号跨设备数据互通）
   if (pathname === '/api/auth/wxlogin' && method === 'POST') {
     const code = String((body && body.code) || '').trim();
     if (!code) return fail(res, { code: 'NO_CODE', message: '缺少微信登录 code' });
@@ -188,7 +200,7 @@ async function handleApi(req, res, pathname, query) {
       openid: session.data.openid,
       nickname: body.nickname,
       avatar: body.avatar,
-      migrateUserId: body.migrateUserId,
+      migrateUid: body.migrateUid,
     });
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
@@ -196,22 +208,24 @@ async function handleApi(req, res, pathname, query) {
   // 用户（一键登录 / 编辑资料）
   if (pathname === '/api/user' && method === 'POST') {
     const result = await store.upsertUser({
-      userId: body.userId,
+      uid: body.uid,
       nickname: body.nickname,
       avatar: body.avatar,
     });
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
 
-  // 用户查询：小程序根据 userId 获取资料与管理员标识（决定是否展示「后台管理」入口）
+  // 用户查询：小程序根据 UID 获取资料与管理员标识（决定是否展示「后台管理」入口）
   if (pathname === '/api/user' && method === 'GET') {
-    const user = await store.getUser(query.get('userId') || '');
+    const user = await store.getUser(query.get('uid') || '');
     if (!user) return fail(res, { code: 'NOT_FOUND', message: '用户不存在' });
     return ok(res, {
-      userId: user.userId,
+      uid: Number(user.uid) || 0,
       nickname: user.nickname,
       avatar: user.avatar || '',
       isAdmin: !!user.isAdmin,
+      createdAt: user.createdAt,
+      createdAtText: store.formatTime(user.createdAt),
     });
   }
 
@@ -269,10 +283,38 @@ async function handleApi(req, res, pathname, query) {
     return ok(res, (await store.getSlotsByRegionDate(parts[2], query.get('regionId') || '', query.get('date') || '')).data);
   }
 
+  // 活动套餐：按「活动 + 地区」配置与查询，库存按地区内套餐独立扣减
+  if (parts[1] === 'banners' && parts[3] === 'packages' && parts.length === 4 && method === 'GET') {
+    const result = await store.getPackages(parts[2], query.get('regionId') || '');
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'packages' && parts.length === 4 && method === 'POST') {
+    const result = await store.addPackage(parts[2], body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'packages' && parts.length === 5 && method === 'PUT') {
+    const result = await store.updatePackage(parts[2], parts[4], body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'packages' && parts.length === 5 && method === 'DELETE') {
+    const result = await store.removePackage(parts[2], parts[4]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // 预约须知（按活动配置；全局 /api/notice 已废弃）
+  if (parts[1] === 'banners' && parts[3] === 'notice' && parts.length === 4 && method === 'GET') {
+    const result = await store.getActivityNotice(parts[2]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'banners' && parts[3] === 'notice' && parts.length === 4 && method === 'POST') {
+    const result = await store.saveActivityNotice(parts[2], body);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
   // 预约
   if (pathname === '/api/bookings' && method === 'GET') {
-    const userId = query.get('userId');
-    if (userId) return ok(res, (await store.getBookingsByUser(userId)).data);
+    const uid = query.get('uid');
+    if (uid) return ok(res, (await store.getBookingsByUser(uid)).data);
     return ok(res, (await store.getAllBookings()).data);
   }
   if (pathname === '/api/bookings' && method === 'POST') {
@@ -280,11 +322,15 @@ async function handleApi(req, res, pathname, query) {
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
   if (parts[1] === 'bookings' && parts[3] === 'cancel' && method === 'POST') {
-    const result = await store.cancelBooking(parts[2], body.userId);
+    const result = await store.cancelBooking(parts[2], body.uid);
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
   if (parts[1] === 'bookings' && parts[3] === 'checkin' && method === 'POST') {
     const result = await store.checkInBooking(parts[2]);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  if (parts[1] === 'bookings' && parts[3] === 'refund' && method === 'POST') {
+    const result = await store.adminRefundBooking(parts[2]);
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
   if (pathname === '/api/bookings/checkin-code' && method === 'POST') {
@@ -314,12 +360,7 @@ async function handleApi(req, res, pathname, query) {
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
 
-  // 预约须知
-  if (pathname === '/api/notice' && method === 'GET') return ok(res, (await store.getNotice()).data);
-  if (pathname === '/api/notice' && method === 'POST') {
-    const result = await store.saveNotice(body);
-    return result.error ? fail(res, result.error) : ok(res, result.data);
-  }
+  // 预约须知已改为按活动配置：/api/banners/:id/notice。全局 /api/notice 已废弃。
 
   return fail(res, { code: 'NOT_FOUND', message: '接口不存在：' + method + ' ' + pathname });
 }

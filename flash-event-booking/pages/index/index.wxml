@@ -26,27 +26,29 @@
     <swiper
       class="banner-swiper"
       wx:if="{{!loadError && banners.length > 0}}"
-      current="{{bannerCurrent}}"
       previous-margin="70rpx"
       next-margin="70rpx"
       circular
       autoplay
       interval="4000"
+      duration="450"
       bindchange="onBannerChange"
     >
       <swiper-item wx:for="{{banners}}" wx:key="id">
         <view class="banner-slide {{bannerCurrent === index ? 'banner-active' : ''}}" data-id="{{item.id}}" bindtap="onBannerTap">
-          <image class="banner-image" src="{{item.imageData || item.image}}" mode="aspectFill" />
+          <image class="banner-image" src="{{item.imageData || item.image}}" mode="aspectFill" webp="{{false}}" />
           <view class="banner-caption">
-            <text class="banner-title">{{item.title}}</text>
-            <text class="banner-cta">点击预约 ›</text>
+            <view class="caption-row">
+              <text class="banner-title">{{item.title}}</text>
+              <text class="banner-cta">{{item.bookingWindowState === 'upcoming' ? '预约未开始' : item.bookingWindowState === 'ended' ? '预约已结束' : '点击预约 ›'}}</text>
+            </view>
+            <view class="banner-dots" wx:if="{{banners.length > 1}}">
+              <view wx:for="{{banners}}" wx:for-item="b" wx:for-index="dotIdx" wx:key="id" class="dot {{bannerCurrent === dotIdx ? 'dot-active' : ''}}"></view>
+            </view>
           </view>
         </view>
       </swiper-item>
     </swiper>
-    <view class="banner-dots" wx:if="{{!loadError && banners.length > 0}}">
-      <view wx:for="{{banners}}" wx:key="id" class="dot {{bannerCurrent === index ? 'dot-active' : ''}}"></view>
-    </view>
 
     <!-- 往期活动 -->
     <view class="section">

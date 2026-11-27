@@ -3,6 +3,14 @@
   box-sizing: border-box;
 }
 
+/* ---------- 须知说明 ---------- */
+.qa-intro {
+  font-size: 26rpx;
+  color: #4b5563;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
 /* ---------- 问答展示 ---------- */
 .qa-item {
   padding: 24rpx 0;

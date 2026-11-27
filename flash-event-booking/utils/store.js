@@ -3,16 +3,18 @@
 // 所有函数返回 Promise<{ data, error }>，不抛异常；页面须用 await / .then 消费。
 //
 // 后端地址自适应：
-// - 微信开发者工具模拟器：127.0.0.1（后端在本机运行）
+// - 微信开发者工具模拟器：必须用 127.0.0.1。系统开启代理时，局域网 IP（192.168.x.x）
+//   会走代理转发，代理不通就报 NETWORK；127.0.0.1 在免代理名单里，稳定可达。
 // - 手机真机调试：与手机同网段的电脑局域网 IP（LAN_BASES）
 // 首次请求会依次探测候选地址并缓存可用地址；网络变化后自动重新探测。
 // 换 Wi-Fi / 换电脑后，只需更新 LAN_BASES（后端启动日志会打印当前局域网地址）。
-const SIMULATOR_BASE = 'http://47.96.123.151:3000';
+const SIMULATOR_BASE = 'http://127.0.0.1:3000';
 const LAN_BASES = [
   'http://192.168.16.102:3000', // 当前电脑以太网地址（2026-11-24）
   // 'http://192.168.1.100:3000', // 换网络后在这里追加/替换
 ];
 const BASE_STORAGE_KEY = 'fe_api_base_v2';
+const BASE_MANUAL_KEY = 'fe_api_base_manual_v1'; // 用户手动指定地址时，优先于模拟器默认值
 const LOCAL_USER_KEY = 'fe_local_user_v1';
 
 function normalizeBase(u) {
@@ -42,13 +44,25 @@ function isDevtools() {
   }
 }
 
+function isManualBase() {
+  try {
+    return !!wx.getStorageSync(BASE_MANUAL_KEY);
+  } catch (e) {
+    return false;
+  }
+}
+
 function candidateBases() {
   const list = [];
   const saved = readSavedBase();
+  const devtools = isDevtools();
+  const manual = isManualBase();
+  // 模拟器默认先用 127.0.0.1（系统代理免转发）；用户手动设置过地址时才尊重缓存的优先级
+  if (devtools && !manual) list.push(SIMULATOR_BASE);
   if (saved) list.push(saved);
-  if (isDevtools()) list.push(SIMULATOR_BASE);
   LAN_BASES.forEach((b) => list.push(normalizeBase(b)));
-  if (!isDevtools()) list.push(SIMULATOR_BASE); // 真机上放到最后，仅用于给出明确失败提示
+  if (!devtools) list.push(SIMULATOR_BASE); // 真机上放到最后，仅用于给出明确失败提示
+  if (!list.length) list.push(SIMULATOR_BASE);
   const seen = {};
   return list.filter((b) => {
     if (!b || seen[b]) return false;
@@ -57,7 +71,9 @@ function candidateBases() {
   });
 }
 
-let basePath = readSavedBase() || (isDevtools() ? SIMULATOR_BASE : normalizeBase(LAN_BASES[0]));
+let basePath = (isDevtools() && !isManualBase())
+  ? SIMULATOR_BASE
+  : (readSavedBase() || (isDevtools() ? SIMULATOR_BASE : normalizeBase(LAN_BASES[0])));
 let basePromise = null;
 
 function getBasePath() {
@@ -70,6 +86,7 @@ function setApiBase(url) {
   if (!/^https?:\/\/[^\s]+$/i.test(normalized)) return false;
   basePath = normalized;
   saveBase(normalized);
+  try { wx.setStorageSync(BASE_MANUAL_KEY, '1'); } catch (e) {}
   basePromise = Promise.resolve(normalized);
   return true;
 }
@@ -185,7 +202,7 @@ function slotStartMs(date, timeLabel) {
 
 // 是否可在开始前 24 小时以上取消（置灰用；最终以服务端校验为准）
 function canCancelBooking(booking) {
-  if (!booking || booking.canceled || booking.status !== 'booked') return false;
+  if (!booking || booking.canceled || booking.refunded || booking.status !== 'booked') return false;
   const start = slotStartMs(booking.date, booking.timeLabel);
   if (!start) return true; // 时间格式异常交给服务端判定
   return Date.now() <= start - 24 * 60 * 60 * 1000;
@@ -235,11 +252,11 @@ function isValidChineseName(name) {
 }
 
 // ---------- 本地用户身份 ----------
-// userId 固定保存在本机（同一设备同一身份）；昵称/头像通过 /api/user 与服务端同步
+// UID 是唯一用户主键（8 位数字）；兼容读取旧版本缓存（只有 userId 的账号会在 wx.login 后补号）
 function getLocalUser() {
   try {
     const u = wx.getStorageSync(LOCAL_USER_KEY);
-    if (u && u.userId) return u;
+    if (u && (u.uid || u.userId)) return u;
   } catch (e) {}
   return null;
 }
@@ -255,7 +272,7 @@ function getUser() {
   return getLocalUser();
 }
 
-// 微信登录：wx.login 拿 code → 后端换 openid → 稳定 userId（同一微信号跨设备数据互通）
+// 微信登录：wx.login 拿 code → 后端换 openid → 绑定 UID（同一微信号跨设备数据互通）
 // 未配置 AppSecret 时后端返回 NO_SECRET，调用方降级为本地账号，保证可用
 function wxLogin() {
   return new Promise((resolve) => {
@@ -268,7 +285,7 @@ function wxLogin() {
           code,
           nickname: local && local.nickname ? local.nickname : undefined,
           avatar: local && local.avatar ? local.avatar : undefined,
-          migrateUserId: local && local.userId ? local.userId : undefined,
+          migrateUid: local && local.uid ? local.uid : undefined,
         }).then((res) => {
           if (res.error) return resolve(res);
           const saved = res.data && res.data.avatar ? Object.assign({}, res.data, { avatar: toAbsUrl(res.data.avatar) }) : res.data;
@@ -285,7 +302,7 @@ function wxLogin() {
 function setUser(user) {
   const local = getLocalUser();
   return request('POST', '/api/user', {
-    userId: local ? local.userId : undefined,
+    uid: local ? local.uid : undefined,
     nickname: user && typeof user.nickname === 'string' ? user.nickname : undefined,
     avatar: user && typeof user.avatar === 'string' ? user.avatar : undefined,
   }).then((res) => {
@@ -307,6 +324,40 @@ function logout() {
 // 服务端托管的图片路径（/uploads/*、/assets/*）→ 绝对 URL，小程序 <image> 才能加载
 function toAbsUrl(u) {
   return u && typeof u === 'string' && (u.startsWith('/uploads/') || u.startsWith('/assets/')) ? getBasePath() + u : u;
+}
+
+// chooseAvatar 返回的是本机临时文件（http://tmp/...、wxfile://...），换个设备就打不开。
+// 这里读成 base64（大图先压缩），后端落盘为 /uploads/avatar_xxx，数据库里只存图片地址。
+function readImageAsDataUrl(filePath) {
+  return new Promise((resolve) => {
+    if (!filePath) return resolve('');
+    if (/^data:image\//i.test(filePath)) return resolve(filePath);
+    const read = (src) => {
+      const matched = /\.(png|jpe?g|gif|webp)(?:$|\?)/i.exec(String(src));
+      const ext = matched ? matched[1].toLowerCase() : 'png';
+      const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/' + ext;
+      try {
+        wx.getFileSystemManager().readFile({
+          filePath: src,
+          encoding: 'base64',
+          success: (r) => resolve('data:' + mime + ';base64,' + r.data),
+          fail: () => resolve(''),
+        });
+      } catch (e) {
+        resolve('');
+      }
+    };
+    if (wx.compressImage) {
+      wx.compressImage({
+        src: filePath,
+        quality: 80,
+        success: (r) => read(r.tempFilePath || filePath),
+        fail: () => read(filePath),
+      });
+    } else {
+      read(filePath);
+    }
+  });
 }
 
 function decorateBanner(b) {
@@ -349,13 +400,13 @@ function createBooking(payload) {
   return request('POST', '/api/bookings', payload);
 }
 
-function getBookingsByUser(userId) {
-  return request('GET', '/api/bookings?userId=' + encodeURIComponent(userId));
+function getBookingsByUser(uid) {
+  return request('GET', '/api/bookings?uid=' + encodeURIComponent(uid));
 }
 
 // 取消预约：开始前 24 小时以上可自助取消（退款 + 核销码作废 + 释放资格）
-function cancelBooking(id, userId) {
-  return request('POST', '/api/bookings/' + encodeURIComponent(id) + '/cancel', { userId: userId });
+function cancelBooking(id, uid) {
+  return request('POST', '/api/bookings/' + encodeURIComponent(id) + '/cancel', { uid: uid });
 }
 
 // ---------- 往期活动 ----------
@@ -379,15 +430,22 @@ function removeAddress(id) {
   return request('DELETE', '/api/addresses/' + encodeURIComponent(id));
 }
 
-// ---------- 预约须知 ----------
-function getNotice() {
-  return request('GET', '/api/notice');
+// ---------- 活动套餐 ----------
+// 套餐随公开活动列表一并返回（含 name/price/quantity/sold），用户端据此展示与判断售罄。
+function getPackages(bannerId, regionId) {
+  const query = regionId ? '?regionId=' + encodeURIComponent(regionId) : '';
+  return request('GET', '/api/banners/' + bannerId + '/packages' + query);
+}
+
+// ---------- 预约须知（按活动配置） ----------
+function getActivityNotice(bannerId) {
+  return request('GET', '/api/banners/' + bannerId + '/notice');
 }
 
 // ---------- 管理员相关 ----------
 // 查询服务端用户资料（含 isAdmin 管理员标识，决定个人中心是否展示「后台管理」入口）
-function getRemoteUser(userId) {
-  return request('GET', '/api/user?userId=' + encodeURIComponent(userId));
+function getRemoteUser(uid) {
+  return request('GET', '/api/user?uid=' + encodeURIComponent(uid));
 }
 
 // 管理员扫码核销：code 为用户二维码内容（FEB|预约号|校验值）
@@ -407,8 +465,10 @@ module.exports = {
   setApiBase,
   ensureBase,
   toAbsUrl,
+  readImageAsDataUrl,
   getUser,
   setUser,
+  syncLocalUser: setLocalUser,
   wxLogin,
   logout,
   beijingNow,
@@ -423,6 +483,7 @@ module.exports = {
   getAllBanners,
   getActivityDates,
   getSlotsByRegionDate,
+  getPackages,
   createBooking,
   cancelBooking,
   getBookingsByUser,
@@ -430,7 +491,7 @@ module.exports = {
   getAddresses,
   saveAddress,
   removeAddress,
-  getNotice,
+  getActivityNotice,
   getRemoteUser,
   verifyByCode,
 };

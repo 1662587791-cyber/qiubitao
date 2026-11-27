@@ -1,5 +1,5 @@
 <view class="page">
-  <!-- 状态导航栏：已预约 / 已核销 / 已取消（含超时过期与主动取消） -->
+  <!-- 状态导航栏：已预约 / 已核销 / 已取消（含主动取消与管理员退款） -->
   <view class="filter-bar">
     <view
       wx:for="{{filters}}"
@@ -23,14 +23,14 @@
     <view class="booking-card" wx:for="{{filteredBookings}}" wx:key="id">
       <view class="booking-top">
         <text class="booking-region">{{item.activityTitle}} · {{item.regionName}}</text>
-        <text class="tag tag-{{item.displayStatus}}">{{item.displayStatus === 'booked' ? '已预约' : item.displayStatus === 'checked' ? '已核销' : '已取消'}}</text>
       </view>
       <view class="booking-detail">
         <text class="booking-line">{{item.date}} · {{item.timeLabel}}</text>
         <text class="booking-price">¥{{item.price}}</text>
       </view>
       <text class="booking-name">实名：{{item.name}}</text>
-      <text class="booking-refund" wx:if="{{item.refunded}}">{{item.canceled ? '已退款' : '已自动退款'}} ¥{{item.refundAmount}}</text>
+      <text class="booking-refund" wx:if="{{item.refunded}}">{{item.refundBy === 'admin' ? '管理员已退款' : '已退款'}} ¥{{item.refundAmount}}</text>
+      <text class="booking-expired" wx:if="{{item.expired && !item.refunded}}">预约时段已结束，未核销订单请联系管理员处理退款</text>
       <view class="booking-actions" wx:if="{{item.displayStatus === 'booked'}}">
         <button class="action-btn btn-qr" data-id="{{item.id}}" bindtap="onShowQr">出示二维码凭证</button>
         <button class="btn-cancel action-btn" wx:if="{{item.canCancel}}" data-id="{{item.id}}" bindtap="onCancelTap">取消预约</button>
@@ -56,7 +56,7 @@
       <view class="code-box" wx:if="{{qrBooking}}">
         <text class="code-value" bindtap="copyCode" user-select>{{qrBooking.qrPayload}}</text>
       </view>
-      <text class="qr-tip">入场唯一凭证 · 请在预约时段内到场出示供管理员扫码核销，未在预约时间内核销的票款将自动退回</text>
+      <text class="qr-tip">请在预约时段内到场扫码核销，提前或超时不予通过；如需退款请在开始前 24 小时以上自助取消</text>
     </view>
   </view>
 </view>

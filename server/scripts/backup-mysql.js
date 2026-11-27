@@ -8,7 +8,7 @@ const mysql = require('mysql2/promise');
 
 const CONFIG_FILE = path.join(__dirname, '..', 'config.json');
 const BACKUP_DIR = path.join(__dirname, '..', 'backups');
-const TABLES = ['meta', 'users', 'banners', 'bookings', 'past_events', 'addresses', 'notice'];
+const TABLES = ['meta', 'users', 'banners', 'bookings', 'past_events', 'addresses', 'notice', 'checkin_seq'];
 
 function pad(n) {
   return String(n).padStart(2, '0');
@@ -29,6 +29,10 @@ function stamp() {
 // 通过连接对象转义，避免手写转义出错（含中文、换行、引号、JSON 字段）
 function sqlValue(conn, v) {
   if (v === null || v === undefined) return 'NULL';
+  // JSON 列会被 mysql2 解析成对象/数组；直接 escape 数组会生成多列值，破坏 INSERT 列数。
+  if (Array.isArray(v) || (typeof v === 'object' && !Buffer.isBuffer(v) && !(v instanceof Date))) {
+    return conn.escape(JSON.stringify(v));
+  }
   return conn.escape(v);
 }
 
@@ -59,7 +63,10 @@ async function main() {
     out.push('');
 
     const summary = {};
+    const [allTables] = await conn.query('SHOW TABLES');
+    const existing = new Set(allTables.map((r) => Object.values(r)[0]));
     for (const table of TABLES) {
+      if (!existing.has(table)) continue; // 已废弃/未创建的表直接跳过，保证备份脚本可重复执行
       const [createRows] = await conn.query('SHOW CREATE TABLE `' + table + '`');
       if (!createRows.length) continue;
       out.push('-- ----------------------------');

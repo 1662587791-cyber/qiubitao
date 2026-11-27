@@ -4,7 +4,15 @@ const store = require('../../utils/store');
 const DEFAULT_AVATAR = '/assets/icons/avatar-default.png';
 const DEFAULT_NICKNAME = '微信用户';
 
-// 分栏计数：已预约 / 已核销 / 已取消（含主动取消与超时过期）
+// 头像显示地址：数据库里存的是 /uploads/xxx 相对路径，小程序 <image> 必须转成绝对 URL 才能加载。
+// 本地默认头像保留本地路径，不做转换。
+function resolveAvatar(avatar) {
+  if (!avatar) return DEFAULT_AVATAR;
+  if (avatar === DEFAULT_AVATAR || avatar.indexOf('/assets/') === 0) return avatar;
+  return store.toAbsUrl(avatar);
+}
+
+// 分栏计数：已预约 / 已核销 / 已取消（含主动取消与管理员退款）
 const FILTERS = [
   { key: 'booked', label: '已预约' },
   { key: 'checked', label: '已核销' },
@@ -16,7 +24,7 @@ Page({
     user: null,
     avatarSrc: DEFAULT_AVATAR,
     displayNickname: '未登录',
-    // UID 固定在昵称正下方，与管理端搜索框使用的 userId 保持一致
+    // UID 固定在昵称正下方，与管理端搜索框使用的 uid 保持一致
     displayUid: '登录后显示 UID',
 
     // 三分栏计数（仅展示数量，预约详情在预约订单页查看）
@@ -80,7 +88,7 @@ Page({
       });
       return;
     }
-    store.getBookingsByUser(user.userId).then((bookingRes) => {
+    store.getBookingsByUser(user.uid).then((bookingRes) => {
       const bookings = bookingRes.error ? [] : bookingRes.data;
       const counts = { booked: 0, checked: 0, canceled: 0 };
       for (const b of bookings) {
@@ -89,13 +97,38 @@ Page({
       this.setData({
         user,
         counts,
-        avatarSrc: user && user.avatar ? user.avatar : DEFAULT_AVATAR,
+        avatarSrc: resolveAvatar(user && user.avatar),
         displayNickname: user && user.nickname ? user.nickname : '未登录',
-        displayUid: user && user.userId ? 'UID：' + user.userId : '登录后显示 UID',
+        displayUid: user && user.uid ? 'UID：' + user.uid : '登录后显示 UID',
       });
       // 查询服务端管理员标识：被管理端设为管理员的用户，展示「后台管理」与「扫码核销」入口
-      store.getRemoteUser(user.userId).then((res) => {
-        if (!res.error) this.setData({ isAdmin: !!res.data.isAdmin });
+      store.getRemoteUser(user.uid).then((res) => {
+        if (!res.error) {
+          // 头像/昵称以服务端数据库为准：本地缓存可能是旧的临时路径或空值
+          const remoteAvatar = resolveAvatar(res.data.avatar);
+          const remoteUser = Object.assign({}, user, {
+            nickname: res.data.nickname || user.nickname,
+            avatar: res.data.avatar || '',
+          });
+          store.syncLocalUser(remoteUser); // 仅更新本地缓存，避免下次进入仍先显示旧头像
+          this.setData({
+            user: remoteUser,
+            isAdmin: !!res.data.isAdmin,
+            avatarSrc: remoteAvatar,
+            displayNickname: res.data.nickname || this.data.displayNickname,
+            displayUid: res.data.uid ? 'UID：' + res.data.uid : this.data.displayUid,
+          });
+          return;
+        }
+        // 本地已登录但后端还没有该账号：自动补建，否则管理端搜索不到这个 UID，无法赋权
+        if (res.error.code === 'NOT_FOUND') {
+          store.setUser({ nickname: user.nickname, avatar: user.avatar }).then((syncRes) => {
+            if (!syncRes.error) this.setData({
+              isAdmin: !!syncRes.data.isAdmin,
+              displayUid: syncRes.data.uid ? 'UID：' + syncRes.data.uid : this.data.displayUid,
+            });
+          });
+        }
       });
     });
   },
@@ -109,7 +142,7 @@ Page({
     this.setData({
       showEdit: true,
       editNickname: this.data.user.nickname || '',
-      editAvatar: this.data.user.avatar || DEFAULT_AVATAR,
+      editAvatar: resolveAvatar(this.data.user.avatar),
     });
   },
 
@@ -141,7 +174,17 @@ Page({
 
   onChooseAvatar(e) {
     const url = e.detail && e.detail.avatarUrl ? e.detail.avatarUrl : '';
-    if (url) this.setData({ editAvatar: url });
+    if (!url) return;
+    // 微信返回的是本机临时文件；先转成 base64 交给后端落盘，保存后拿到的才是永久图片地址
+    wx.showLoading({ title: '处理头像', mask: true });
+    store.readImageAsDataUrl(url).then((dataUrl) => {
+      wx.hideLoading();
+      if (!dataUrl) {
+        wx.showToast({ title: '头像读取失败，请重试', icon: 'none' });
+        return;
+      }
+      this.setData({ editAvatar: dataUrl });
+    });
   },
 
   onNicknameInput(e) {

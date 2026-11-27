@@ -1,9 +1,34 @@
 const store = require('../../utils/store');
 const qr = require('../../utils/qrcode');
 
+const pad2 = (n) => (n < 10 ? '0' + n : '' + n);
+// 预约时间文案：2026-11-27 08:00 至 12-10 22:00（结束时间同年只显示月日，均精确到分钟）
+function windowTime(ms, withYear) {
+  const d = new Date(Number(ms));
+  const date = withYear
+    ? d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+    : pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  return date + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+function windowTip(banner) {
+  if (!banner || banner.bookingWindowState === 'unlimited') return '';
+  const start = Number(banner.startAt) || 0;
+  const end = Number(banner.endAt) || 0;
+  const sameYear = start && end && new Date(start).getFullYear() === new Date(end).getFullYear();
+  let text = '预约时间：';
+  if (start && end) text += windowTime(start, true) + ' 至 ' + windowTime(end, !sameYear);
+  else if (start) text += windowTime(start, true) + ' 起';
+  else if (end) text += '至 ' + windowTime(end, true);
+  if (!banner.bookingOpen) text += banner.bookingWindowState === 'upcoming' ? '（尚未开放）' : '（已结束）';
+  return text;
+}
+
 Page({
   data: {
     bannerTitle: '',
+    bookingWindowState: 'unlimited',
+    bookingOpen: true,
+    windowTip: '',
     regions: [],
     regionNames: [],
     regionIndex: 0,
@@ -13,6 +38,10 @@ Page({
     slots: [],
     selectedSlotId: '',
     selectedSlot: null,
+    // 套餐（在时段上方选择）
+    packages: [],
+    selectedPackageId: '',
+    selectedPackage: null,
     // 实名弹窗
     showRealname: false,
     realnameName: '',
@@ -27,22 +56,31 @@ Page({
 
   onLoad(options) {
     this.bannerId = (options && options.bannerId) || '';
-    store.getAllBanners().then((bannerRes) => {
+    // 用公开接口 /api/banners：/api/banners/all 是管理端鉴权专用，普通用户无令牌会返回 UNAUTHORIZED，
+    // 导致地区/时段全部为空。公开接口已包含 active 活动及其 regions、slots。
+    store.getBanners().then((bannerRes) => {
       let title = '快闪活动';
       let regions = [];
+      let banner = null;
       if (!bannerRes.error) {
-        const banner = bannerRes.data.find((b) => b.id === this.bannerId && b.active);
+        banner = bannerRes.data.find((b) => b.id === this.bannerId && b.active);
         if (banner) {
           title = banner.title;
-          regions = banner.regions;
+          regions = banner.regions || [];
+          this.bannerNotice = banner.notice || { intro: '', questions: [] };
         }
       }
       this.setData({
         bannerTitle: title,
         regions,
         regionNames: regions.map((r) => r.name),
+        bookingWindowState: banner ? banner.bookingWindowState : 'unlimited',
+        bookingOpen: banner ? banner.bookingOpen : true,
+        windowTip: windowTip(banner),
       });
       this.refreshDates();
+      // 套餐按地区配置，且余量始终以服务端库存为准（选择时不本地扣减）
+      this.refreshPackages({ keepSelection: false, autoSelect: true });
     });
   },
 
@@ -104,6 +142,7 @@ Page({
   onRegionChipTap(e) {
     this.setData({ regionIndex: Number(e.currentTarget.dataset.index) });
     this.refreshDates();
+    this.refreshPackages({ keepSelection: false, autoSelect: true });
   },
 
   onDateChipTap(e) {
@@ -133,13 +172,98 @@ Page({
     this.setData({ selectedSlotId: id, selectedSlot: slot });
   },
 
-  // 查看预约须知（问卷形式，后台可配置）
-  goNotice() {
-    wx.navigateTo({ url: '/pages/notice/notice' });
+  // 余量完全取服务端库存：选择套餐只改变选中态，不本地扣减；支付成功后再从数据库重新拉取。
+  buildPackages(rawPackages, selectedId, autoSelect) {
+    const packages = (rawPackages || []).map((p) => {
+      const quantity = Number(p.quantity || 0);
+      const sold = Number(p.sold || 0);
+      const stock = Math.max(0, quantity - sold);
+      return {
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        quantity,
+        sold,
+        stock,
+        soldOut: stock <= 0,
+        selected: false,
+        remaining: stock,
+      };
+    });
+    // 传入的选中项已售罄 / 为空时，自动选中第一个有库存的套餐
+    let chosenId = selectedId;
+    if (autoSelect !== false && (!chosenId || !packages.some((p) => p.id === chosenId && !p.soldOut))) {
+      const first = packages.find((p) => !p.soldOut);
+      chosenId = first ? first.id : '';
+    }
+    const decorated = packages.map((p) => Object.assign({}, p, {
+      selected: p.id === chosenId,
+      remaining: p.stock, // 与数据库余量保持一致，不随选择变化
+    }));
+    const selectedPackage = decorated.find((p) => p.id === chosenId) || null;
+    return {
+      packages: decorated,
+      selectedPackage,
+      selectedPackageId: selectedPackage ? selectedPackage.id : '',
+    };
   },
 
-  // 点击立即预约：校验登录 → 打开实名弹窗
+  // 按当前地区重新拉取套餐库存（切换地区 / 预约失败 / 支付成功后均从数据库同步）
+  refreshPackages(opts) {
+    const keepSelection = !opts || opts.keepSelection !== false;
+    const autoSelect = !opts || opts.autoSelect !== false;
+    const region = this.currentRegion();
+    if (!region) {
+      this.setData({ packages: [], selectedPackage: null, selectedPackageId: '' });
+      return;
+    }
+    store.getPackages(this.bannerId, region.id).then((res) => {
+      if (res.error) return;
+      const built = this.buildPackages(res.data, keepSelection ? this.data.selectedPackageId : '', autoSelect);
+      this.setData({
+        packages: built.packages,
+        selectedPackage: built.selectedPackage,
+        selectedPackageId: built.selectedPackageId,
+      });
+    });
+  },
+
+  onPackageTap(e) {
+    const id = e.currentTarget.dataset.id;
+    const pkg = this.data.packages.find((p) => p.id === id);
+    if (!pkg) return;
+    if (pkg.soldOut) {
+      wx.showToast({ title: '该套餐已售罄', icon: 'none' });
+      return;
+    }
+    if (this.data.selectedPackageId === id) return;
+    // 仅切换选中态，余量保持数据库数值不变
+    const built = this.buildPackages(this.data.packages, id);
+    this.setData({
+      packages: built.packages,
+      selectedPackage: built.selectedPackage,
+      selectedPackageId: built.selectedPackageId,
+    });
+  },
+
+  // 查看预约须知（按当前活动配置）
+  goNotice() {
+    wx.navigateTo({ url: '/pages/notice/notice?bannerId=' + encodeURIComponent(this.bannerId) });
+  },
+
+  // 点击立即预约：校验开放窗口 / 套餐 / 时段 / 登录 → 打开实名弹窗
   onBookTap() {
+    if (!this.data.bookingOpen) {
+      wx.showToast({
+        title: this.data.bookingWindowState === 'upcoming' ? '预约尚未开放' : '预约已结束',
+        icon: 'none',
+      });
+      return;
+    }
+    if (!this.data.selectedPackage) {
+      wx.showToast({ title: this.data.packages.length ? '请选择套餐' : '当前活动暂未配置套餐', icon: 'none' });
+      return;
+    }
     if (!this.data.selectedSlot) {
       wx.showToast({ title: '请先选择时间段', icon: 'none' });
       return;
@@ -210,14 +334,16 @@ Page({
     const user = store.getUser();
     const slot = this.data.selectedSlot;
     const region = this.currentRegion();
-    if (!user || !slot || !region) return;
+    const pkg = this.data.selectedPackage;
+    if (!user || !slot || !region || !pkg) return;
     this.setData({ paying: true });
     store
       .createBooking({
-        userId: user.userId,
+        uid: user.uid,
         name: this.data.realnameName.trim(),
         idNumber: this.data.realnameId.trim().toUpperCase(),
         slotId: slot.id,
+        packageId: pkg.id,
       })
       .then((payResult) => {
         this.setData({ paying: false });
@@ -225,12 +351,16 @@ Page({
           wx.showModal({ title: '预约失败', content: payResult.error.message, showCancel: false });
           this.setData({ showPay: false });
           this.refreshSlots();
+          this.refreshPackages();
           return;
         }
         this.setData({ showPay: false, showSuccess: true, successBooking: payResult.data }, () => {
           // 弹窗渲染完成后在画布上绘制核销二维码
           this.drawSuccessQr();
         });
+        // 服务端已扣减套餐库存与人数名额：清空本地选中态并按真实库存同步，避免重复扣减展示
+        this.setData({ selectedPackageId: '', selectedPackage: null });
+        this.refreshPackages({ keepSelection: false, autoSelect: false });
         this.refreshSlots();
       });
   },

@@ -73,6 +73,15 @@
   padding: 12rpx 24rpx;
 }
 
+.rule-tip {
+  margin-top: 8rpx;
+  padding: 0 24rpx;
+  font-size: 22rpx;
+  line-height: 1.6;
+  color: #9aa0a6;
+  text-align: center;
+}
+
 /* ---------- 核销记录 ---------- */
 .section-title {
   margin: 32rpx 0 16rpx;

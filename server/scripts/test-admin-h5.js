@@ -100,13 +100,20 @@ async function main() {
   vm.runInContext("go('admins')", context);
   // DOM 桩不会自动把子节点 innerHTML 序列化回父节点，因此检查 view-body 节点本身。
   await waitFor('管理员搜索模块渲染', () =>
-    nodes['view-body'] && nodes['view-body'].innerHTML.indexOf('输入用户 UID 或昵称搜索') >= 0
+    nodes['view-body'] && nodes['view-body'].innerHTML.indexOf('按 UID 或昵称搜索管理员') >= 0
   );
 
-  const resp = await fetch(BASE + '/api/admin/users?limit=1', { headers: { 'X-Admin-Token': token } });
+  // 默认列表只返回管理员（onlyAdmins=1）
+  const respAll = await fetch(BASE + '/api/admin/users?onlyAdmins=1&limit=200', { headers: { 'X-Admin-Token': token } });
+  const jsonAll = await respAll.json();
+  assert(!jsonAll.error, '默认管理员列表请求成功');
+  assert(jsonAll.data.every((u) => u.isAdmin), '默认列表只包含已赋权的管理员');
+
+  // 按关键词搜索在全量用户中查找（保留给普通用户赋权的入口）
+  const resp = await fetch(BASE + '/api/admin/users?keyword=' + encodeURIComponent(jsonAll.data.length ? String(jsonAll.data[0].uid) : '1'), { headers: { 'X-Admin-Token': token } });
   const json = await resp.json();
-  assert(!json.error && json.data.length > 0, '后端存在可用于搜索的用户');
-  const uid = json.data[0].userId;
+  assert(!json.error && json.data.length > 0, '按关键词搜索可找到用户');
+  const uid = json.data[0].uid;
   document.getElementById('adminSearch').value = uid;
   vm.runInContext('searchAdmins()', context);
   await waitFor('按 UID 搜索出对应用户', () =>
@@ -120,6 +127,7 @@ async function main() {
     return h.indexOf('账号设置') >= 0 && h.indexOf('当前账号') >= 0 && h.indexOf('保存账号密码') >= 0;
   });
   assert(true, '账号设置提供修改账号与密码表单');
+  assert(nodes['view-body'].innerHTML.indexOf('当前密码') < 0, '账号设置不再要求输入当前密码');
 
   localStorage.setItem('fe_admin_token_v1', 'invalid-token');
   vm.runInContext("state.token = 'invalid-token'; apiRaw('GET', '/api/admin/session')", context);

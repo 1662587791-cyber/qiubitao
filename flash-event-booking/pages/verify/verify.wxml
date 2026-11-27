@@ -15,6 +15,7 @@
     <view class="manual" bindtap="onManualInput">
       <text>二维码无法识别？手动输入核销</text>
     </view>
+    <view class="rule-tip">仅可核销订单对应预约时间段内的到场用户，提前或超时均不予通过</view>
   </view>
 
   <!-- 核销记录 -->

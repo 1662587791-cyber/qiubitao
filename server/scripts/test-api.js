@@ -69,8 +69,8 @@ function qrChecksum(id) {
 
 async function main() {
   const tag = Date.now().toString(36);
-  let userId, bannerId, regionId, slotId, slotId2, date;
-  let bookingId, bookingId2, addressId;
+  let userId, numericUid, bannerId, regionId, slotId, slotId2, date;
+  let bookingId, bookingId2, addressId, packageId, packageId2;
 
   await step('健康检查 ping', async () => {
     const d = await api('GET', '/api/ping');
@@ -94,39 +94,41 @@ async function main() {
     await expectError('UNAUTHORIZED', 'GET', '/api/admin/users', undefined, null);
   });
 
-  await step('创建用户', async () => {
+  await step('创建用户（8 位数字 UID）', async () => {
     const d = await api('POST', '/api/user', { nickname: '测试用户_' + tag });
-    assert(d.userId, '未返回 userId');
-    userId = d.userId;
-    return userId;
+    assert(/^\d{8}$/.test(String(d.uid)), 'UID 不是 8 位数字：' + d.uid);
+    userId = d.uid;
+    numericUid = d.uid;
+    return numericUid;
   });
   await step('查询用户', async () => {
-    const d = await api('GET', '/api/user?userId=' + encodeURIComponent(userId));
+    const d = await api('GET', '/api/user?uid=' + encodeURIComponent(userId));
     assert(d.nickname === '测试用户_' + tag, '昵称不一致');
+    assert(Number(d.uid) === Number(numericUid), '查询返回的 UID 不一致');
   });
   await step('更新用户', async () => {
-    const d = await api('POST', '/api/user', { userId, nickname: '测试用户已更新_' + tag });
+    const d = await api('POST', '/api/user', { uid: userId, nickname: '测试用户已更新_' + tag });
     assert(d.nickname.indexOf('已更新') >= 0, '更新未生效');
   });
   await step('管理员用户列表', async () => {
     const d = await api('GET', '/api/admin/users');
-    assert(Array.isArray(d) && d.some((u) => u.userId === userId), '列表中没有新用户');
+    assert(Array.isArray(d) && d.some((u) => Number(u.uid) === Number(numericUid)), '列表中没有新用户');
   });
-  await step('按 UID 搜索用户', async () => {
-    const d = await api('GET', '/api/admin/users?keyword=' + encodeURIComponent(userId) + '&limit=10');
-    assert(Array.isArray(d) && d.some((u) => u.userId === userId), '完整 UID 搜索未找到用户');
-    const partial = await api('GET', '/api/admin/users?keyword=' + encodeURIComponent(userId.slice(0, 8)));
-    assert(Array.isArray(partial) && partial.some((u) => u.userId === userId), 'UID 前缀搜索未找到用户');
+  await step('按 8 位数字 UID 搜索用户', async () => {
+    const d = await api('GET', '/api/admin/users?keyword=' + encodeURIComponent(numericUid) + '&limit=10');
+    assert(Array.isArray(d) && d.some((u) => Number(u.uid) === Number(numericUid)), '完整 UID 搜索未找到用户');
+    const partial = await api('GET', '/api/admin/users?keyword=' + encodeURIComponent(String(numericUid).slice(0, 6)));
+    assert(Array.isArray(partial) && partial.some((u) => String(u.uid).startsWith(String(numericUid).slice(0, 6))), 'UID 前缀搜索未找到用户');
     return '完整 UID 与前缀搜索均命中';
   });
-  await step('设置管理员', async () => {
-    const d = await api('POST', '/api/admin/users/set-admin', { userId, isAdmin: true });
+  await step('设置管理员（按 UID 赋权）', async () => {
+    const d = await api('POST', '/api/admin/users/set-admin', { uid: numericUid, isAdmin: true });
     assert(d.isAdmin === true, 'isAdmin 未置 true');
-    const u = await api('GET', '/api/user?userId=' + encodeURIComponent(userId));
+    const u = await api('GET', '/api/user?uid=' + encodeURIComponent(userId));
     assert(u.isAdmin === true, '用户查询未反映管理员标识');
   });
-  await step('取消管理员', async () => {
-    const d = await api('POST', '/api/admin/users/set-admin', { userId, isAdmin: false });
+  await step('取消管理员（按 UID 取消）', async () => {
+    const d = await api('POST', '/api/admin/users/set-admin', { uid: numericUid, isAdmin: false });
     assert(d.isAdmin === false, 'isAdmin 未置 false');
   });
 
@@ -151,6 +153,26 @@ async function main() {
     return regionId;
   });
   date = dateAfter(3);
+  await step('新增套餐', async () => {
+    const d = await api('POST', '/api/banners/' + bannerId + '/packages', {
+      regionId, name: '测试标准套餐_' + tag, price: 68, quantity: 3,
+    });
+    assert(d.id && d.price === 68 && d.quantity === 3 && d.regionId === regionId, '套餐创建字段异常');
+    packageId = d.id;
+    const d2 = await api('POST', '/api/banners/' + bannerId + '/packages', {
+      regionId, name: '测试高级套餐_' + tag, price: 128, quantity: 2,
+    });
+    packageId2 = d2.id;
+    return packageId;
+  });
+  await step('查询套餐列表（全量 / 按地区）', async () => {
+    const d = await api('GET', '/api/banners/' + bannerId + '/packages');
+    assert(d.length === 2, '期望 2 个套餐，实际 ' + d.length);
+    const byRegion = await api('GET', '/api/banners/' + bannerId + '/packages?regionId=' + encodeURIComponent(regionId));
+    assert(byRegion.length === 2 && byRegion.every((p) => p.regionId === regionId), '按地区查询套餐结果异常');
+    const other = await api('GET', '/api/banners/' + bannerId + '/packages?regionId=not_exist_region');
+    assert(other.length === 0, '其他地区不应看到该套餐');
+  });
   await step('批量新增时段', async () => {
     const d = await api('POST', '/api/banners/' + bannerId + '/slots', {
       regionId,
@@ -180,21 +202,27 @@ async function main() {
     assert(d.length === 3, '期望 3 个时段，实际 ' + d.length);
   });
 
-  await step('创建预约', async () => {
+  await step('创建预约（价格取套餐）', async () => {
     const d = await api('POST', '/api/bookings', {
-      userId, name: '张三丰', idNumber: 'TESTID_' + tag, slotId,
+      uid: userId, name: '张三丰', idNumber: 'TESTID_' + tag, slotId, packageId,
     });
     assert(d.id && d.qrPayload, '预约或核销码缺失');
+    assert(d.price === 68 && d.packageId === packageId, '价格/套餐快照不正确：' + d.price + '/' + d.packageId);
     bookingId = d.id;
     return bookingId;
   });
+  await step('未选套餐的预约被拒绝', async () => {
+    await expectError('PACKAGE_NOT_FOUND', 'POST', '/api/bookings', {
+      uid: userId, name: '赵六', idNumber: 'TESTIDX_' + tag, slotId,
+    });
+  });
   await step('同身份同地点同重复预约被拒绝', async () => {
     await expectError('DUPLICATED', 'POST', '/api/bookings', {
-      userId, name: '张三丰', idNumber: 'TESTID_' + tag, slotId,
+      uid: userId, name: '张三丰', idNumber: 'TESTID_' + tag, slotId, packageId,
     });
   });
   await step('按用户查询预约', async () => {
-    const d = await api('GET', '/api/bookings?userId=' + encodeURIComponent(userId));
+    const d = await api('GET', '/api/bookings?uid=' + encodeURIComponent(userId));
     assert(d.some((b) => b.id === bookingId), '未查到预约');
   });
   await step('查询全部预约', async () => {
@@ -210,7 +238,7 @@ async function main() {
   });
   await step('二维码核销', async () => {
     const d = await api('POST', '/api/bookings', {
-      userId, name: '李四光', idNumber: 'TESTID2_' + tag, slotId: slotId2,
+      uid: userId, name: '李四光', idNumber: 'TESTID2_' + tag, slotId: slotId2, packageId: packageId2,
     });
     bookingId2 = d.id;
     const code = 'FEB|' + bookingId2 + '|' + qrChecksum(bookingId2);
@@ -223,10 +251,32 @@ async function main() {
     const b = all.find((x) => x.id === bannerId);
     const s3 = b.slots.find((s) => s.timeLabel === '19:00-20:00');
     const d = await api('POST', '/api/bookings', {
-      userId, name: '王五木', idNumber: 'TESTID3_' + tag, slotId: s3.id,
+      uid: userId, name: '王五木', idNumber: 'TESTID3_' + tag, slotId: s3.id, packageId,
     });
-    const r = await api('POST', '/api/bookings/' + d.id + '/cancel', { userId });
+    const r = await api('POST', '/api/bookings/' + d.id + '/cancel', { uid: userId });
     assert(r.canceled === true && r.displayStatus === 'canceled', '取消未生效');
+  });
+  await step('套餐库存按活动总量独立扣减', async () => {
+    // 标准套餐 quantity=3：已约 1（张三丰）+ 取消后释放 1（王五木）= sold 1，剩 2
+    const pkgs = await api('GET', '/api/banners/' + bannerId + '/packages');
+    const std = pkgs.find((p) => p.id === packageId);
+    const high = pkgs.find((p) => p.id === packageId2);
+    assert(std.sold === 1, '标准套餐已售应为 1，实际 ' + std.sold);
+    assert(high.sold === 1, '高级套餐已售应为 1（独立库存），实际 ' + high.sold);
+  });
+  await step('套餐售罄后拒绝预约', async () => {
+    // 高级套餐 quantity=2，已售 1，再约满 1 后第三个应被拒绝
+    const all = await api('GET', '/api/banners/all');
+    const b = all.find((x) => x.id === bannerId);
+    const s = b.slots.find((x) => x.timeLabel === '10:00-11:00');
+    await api('POST', '/api/bookings', {
+      uid: userId, name: '孙七', idNumber: 'TESTID4_' + tag, slotId: s.id, packageId: packageId2,
+    });
+    // 换一个身份与时段，避免 DUPLICATED 先命中
+    const s2 = b.slots.find((x) => x.timeLabel === '14:00-15:00');
+    await expectError('PACKAGE_SOLD_OUT', 'POST', '/api/bookings', {
+      uid: userId, name: '周八', idNumber: 'TESTID5_' + tag, slotId: s2.id, packageId: packageId2,
+    });
   });
 
   await step('新增往期活动', async () => {
@@ -257,12 +307,30 @@ async function main() {
     assert(!d.some((a) => a.id === addressId), '删除未生效');
   });
 
-  await step('保存并读取预约须知', async () => {
+  await step('保存并读取活动须知（按活动隔离）', async () => {
     const notice = { intro: '测试须知_' + tag, questions: [{ id: 'q1', title: '问题', answer: '答案' }] };
-    const d = await api('POST', '/api/notice', notice);
+    const d = await api('POST', '/api/banners/' + bannerId + '/notice', notice);
     assert(d.intro === notice.intro, '须知未保存');
-    const got = await api('GET', '/api/notice');
+    const got = await api('GET', '/api/banners/' + bannerId + '/notice');
     assert(got.intro === notice.intro && got.questions.length === 1, '须知读取不一致');
+    // 另一个活动的须知应为空，验证按活动隔离
+    const all = await api('GET', '/api/banners/all');
+    const other = all.find((x) => x.id !== bannerId && x.active);
+    if (other) {
+      const otherNotice = await api('GET', '/api/banners/' + other.id + '/notice');
+      assert(otherNotice.intro !== notice.intro, '须知未按活动隔离');
+    }
+  });
+  await step('更新套餐（名称/价格/数量）', async () => {
+    const d = await api('PUT', '/api/banners/' + bannerId + '/packages/' + packageId, {
+      name: '测试标准套餐改_' + tag, price: 72, quantity: 5,
+    });
+    assert(d.name.indexOf('改') >= 0 && d.price === 72 && d.quantity === 5, '套餐更新未生效');
+  });
+  await step('套餐数量不得小于已售', async () => {
+    await expectError('INVALID_PAYLOAD', 'PUT', '/api/banners/' + bannerId + '/packages/' + packageId, {
+      quantity: 0,
+    });
   });
 
   await step('删除单个时段', async () => {
@@ -296,7 +364,6 @@ async function main() {
     try {
       const r = await api('POST', '/api/admin/credentials/change', {
         newAccount: tempAccount,
-        oldPassword: ADMIN.password,
         newPassword: tempPassword,
         confirmPassword: tempPassword,
       });
@@ -312,7 +379,6 @@ async function main() {
       if (changed) {
         const r = await api('POST', '/api/admin/credentials/change', {
           newAccount: ADMIN_INITIAL.account,
-          oldPassword: ADMIN.password,
           newPassword: ADMIN_INITIAL.password,
           confirmPassword: ADMIN_INITIAL.password,
         });

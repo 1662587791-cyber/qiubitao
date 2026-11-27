@@ -48,8 +48,9 @@ button {
 }
 
 /* ---------- 通用主按钮 ---------- */
+/* 品牌主色：与后台管理端 #B44C7D 保持一致 */
 .btn-primary {
-    background: #ff6b35;
+    background: #B44C7D;
     color: #ffffff;
     border-radius: 44rpx;
     font-size: 30rpx;
@@ -59,13 +60,13 @@ button {
 }
 
 .btn-primary[disabled] {
-    background: #ffbd9e;
+    background: #E8CBDA;
     color: #ffffff;
 }
 
 .btn-ghost {
-    background: #fff1ea;
-    color: #ff6b35;
+    background: #FCEBF3;
+    color: #B44C7D;
     border-radius: 44rpx;
     font-size: 30rpx;
     font-weight: 600;
@@ -145,7 +146,7 @@ button {
     border-radius: 18rpx;
 }
 
-.tag-booked { background: #fff1ea; color: #ff6b35; }
+.tag-booked { background: #FCEBF3; color: #B44C7D; }
 .tag-attended { background: #e8f7ee; color: #16a34a; }
 .tag-checked { background: #e8f7ee; color: #16a34a; }
 .tag-expired { background: #f3f4f6; color: #9aa0a6; }

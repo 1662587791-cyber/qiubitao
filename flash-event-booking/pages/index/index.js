@@ -25,9 +25,13 @@ Page({
       const capsule = wx.getMenuButtonBoundingClientRect ? wx.getMenuButtonBoundingClientRect() : null;
       const statusBarHeight = (info && info.statusBarHeight) || 20;
       if (capsule && capsule.height && info) {
+        // 品牌 logo 放大为胶囊高度的 1.5 倍，垂直中心与胶囊对齐；
+        // 顶部若进入状态栏则下压，避免被状态栏遮挡
+        const h = Math.round(capsule.height * 1.5);
+        const top = Math.max(4, Math.round(capsule.top - (h - capsule.height) / 2));
         this.setData({
-          logoTop: Math.round(capsule.top),
-          logoHeight: Math.round(capsule.height),
+          logoTop: top,
+          logoHeight: h,
           // 胶囊同行最左侧：固定 16px 左边距（与胶囊垂直居中同一行）
           logoLeft: 16,
           navPadTop: Math.round(capsule.bottom + 12),
@@ -57,12 +61,16 @@ Page({
   loadData(done) {
     Promise.all([store.getBanners(), store.getPastEvents()]).then(([bannerRes, pastRes]) => {
       const banners = bannerRes.error ? [] : bannerRes.data;
-      this.setData({
-        banners,
-        pastEvents: pastRes.error ? [] : pastRes.data,
-        bannerCurrent: Math.min(this.data.bannerCurrent, Math.max(banners.length - 1, 0)),
-        loadError: !!(bannerRes.error && bannerRes.error.code === 'NETWORK'),
-      });
+      const pastEvents = pastRes.error ? [] : pastRes.data;
+      const loadError = !!(bannerRes.error && bannerRes.error.code === 'NETWORK');
+      // 数据没变化时不要重复 setData：否则每次 onShow 都会重建 swiper、重载图片，造成 banner 闪烁
+      const patch = { loadError };
+      if (JSON.stringify(banners) !== JSON.stringify(this.data.banners)) {
+        patch.banners = banners;
+        patch.bannerCurrent = Math.min(this.data.bannerCurrent, Math.max(banners.length - 1, 0));
+      }
+      if (JSON.stringify(pastEvents) !== JSON.stringify(this.data.pastEvents)) patch.pastEvents = pastEvents;
+      this.setData(patch);
       if (done) done();
     });
   },
@@ -75,6 +83,14 @@ Page({
 
   onBannerTap(e) {
     const id = e.currentTarget.dataset.id;
+    const banner = this.data.banners.find((b) => b.id === id);
+    if (banner && !banner.bookingOpen) {
+      wx.showToast({
+        title: banner.bookingWindowState === 'upcoming' ? '预约尚未开放' : '预约已结束',
+        icon: 'none',
+      });
+      return;
+    }
     wx.navigateTo({
       url: '/pages/booking/booking?bannerId=' + id,
       fail: () => {

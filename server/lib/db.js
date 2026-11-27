@@ -2,6 +2,7 @@
 // 配置写在 ../config.json 的 "mysql" 节点；未配置或连接失败时直接报错，不降级为 JSON。
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 let mysql = null;
 try {
@@ -63,24 +64,28 @@ const SCHEMA = [
     admin_account VARCHAR(191) NOT NULL DEFAULT 'admin'
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS users (
-    user_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    uid INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     openid VARCHAR(191) NULL,
     nickname VARCHAR(255) NOT NULL DEFAULT '',
-    avatar TEXT NULL,
+    avatar VARCHAR(500) NULL DEFAULT '',
     is_admin TINYINT(1) NOT NULL DEFAULT 0,
     created_at BIGINT NOT NULL
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  ) ENGINE=InnoDB AUTO_INCREMENT=10000000 DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS banners (
     id VARCHAR(191) NOT NULL PRIMARY KEY,
     image TEXT NULL,
     title VARCHAR(255) NOT NULL DEFAULT '',
     active TINYINT(1) NOT NULL DEFAULT 1,
+    start_at BIGINT NOT NULL DEFAULT 0,
+    end_at BIGINT NOT NULL DEFAULT 0,
     regions JSON NULL,
-    slots JSON NULL
+    slots JSON NULL,
+    packages JSON NULL,
+    notice JSON NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS bookings (
     id VARCHAR(191) NOT NULL PRIMARY KEY,
-    user_id VARCHAR(191) NOT NULL DEFAULT '',
+    uid INT UNSIGNED NOT NULL DEFAULT 0,
     name VARCHAR(255) NOT NULL DEFAULT '',
     id_number VARCHAR(64) NOT NULL DEFAULT '',
     activity_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -88,6 +93,9 @@ const SCHEMA = [
     region_id VARCHAR(191) NOT NULL DEFAULT '',
     region_name VARCHAR(255) NOT NULL DEFAULT '',
     slot_id VARCHAR(191) NOT NULL DEFAULT '',
+    package_id VARCHAR(191) NOT NULL DEFAULT '',
+    package_name VARCHAR(255) NOT NULL DEFAULT '',
+    checkin_code VARCHAR(20) NULL UNIQUE,
     date VARCHAR(20) NOT NULL DEFAULT '',
     time_label VARCHAR(50) NOT NULL DEFAULT '',
     price DECIMAL(10,2) NOT NULL DEFAULT 0,
@@ -95,6 +103,7 @@ const SCHEMA = [
     qr_payload VARCHAR(255) NOT NULL DEFAULT '',
     refunded TINYINT(1) NOT NULL DEFAULT 0,
     refund_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+    refund_by VARCHAR(20) NULL,
     created_at BIGINT NOT NULL,
     checked_at BIGINT NULL,
     canceled TINYINT(1) NOT NULL DEFAULT 0,
@@ -115,12 +124,45 @@ const SCHEMA = [
     phone VARCHAR(50) NOT NULL DEFAULT '',
     detail TEXT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS notice (
-    id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
-    intro TEXT NULL,
-    questions JSON NULL
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
+
+// 老库兼容：packages/notice 随套餐与按活动须知新增；bookings 补套餐快照字段。
+// notice 表（全局须知）已废弃，不再创建、不再读写；历史数据保留在库中不删除。
+async function ensureBusinessColumns() {
+  const additions = [
+    {
+      table: 'banners',
+      cols: [
+        ['packages', 'JSON NULL AFTER slots'],
+        ['notice', 'JSON NULL AFTER packages'],
+        ['start_at', 'BIGINT NOT NULL DEFAULT 0 AFTER active'],
+        ['end_at', 'BIGINT NOT NULL DEFAULT 0 AFTER start_at'],
+      ],
+    },
+    {
+      table: 'bookings',
+      cols: [
+        ['package_id', "VARCHAR(191) NOT NULL DEFAULT '' AFTER slot_id"],
+        ['package_name', "VARCHAR(255) NOT NULL DEFAULT '' AFTER package_id"],
+        ['checkin_code', 'VARCHAR(20) NULL UNIQUE AFTER package_name'],
+        ['refund_by', 'VARCHAR(20) NULL AFTER refunded_at'],
+      ],
+    },
+  ];
+  for (const { table, cols } of additions) {
+    const [rows] = await pool.query(
+      'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+      [table]
+    );
+    const names = new Set((rows || []).map((r) => r.COLUMN_NAME));
+    for (const [name, def] of cols) {
+      if (!names.has(name)) {
+        await pool.query('ALTER TABLE `' + table + '` ADD COLUMN `' + name + '` ' + def);
+        console.log('[mysql] ' + table + ' 表已补充 ' + name + ' 列');
+      }
+    }
+  }
+}
 
 // 老库兼容：已存在的 meta 表通过 CREATE TABLE IF NOT EXISTS 不会补列，
 // 这里按 information_schema 检查结果幂等追加管理员账号列，不触碰任何业务数据。
@@ -137,9 +179,118 @@ async function ensureMetaColumns() {
   }
 }
 
+// 8 位数字 UID：users.uid 自身即 AUTO_INCREMENT 主键，从 10000000 起号，
+// 不再需要独立的 uid_seq 序列表。新号按当前最大值 +1 预分配，写入时由主键唯一性兜底。
+async function allocateUid() {
+  const [rows] = await pool.query('SELECT COALESCE(MAX(uid), 9999999) + 1 AS next_uid FROM users');
+  const uid = Number(rows[0].next_uid);
+  if (!Number.isSafeInteger(uid) || uid > 99999999) throw new Error('8 位数字 UID 已耗尽');
+  return uid;
+}
+
+// 9 位数字核销码：密码学随机数生成（100000000~999999999 共 9 亿组合），
+// 与库中已有码查重后返回；随机不可预测，杜绝按号段递增猜码。
+// 全局唯一由 bookings.checkin_code 的 UNIQUE 索引兜底，碰撞时自动重试。
+async function allocateCheckinCode() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const code = String(100000000 + crypto.randomInt(0, 900000000));
+    const [rows] = await pool.query('SELECT COUNT(*) AS n FROM bookings WHERE checkin_code = ?', [code]);
+    if (Number(rows[0].n) === 0) return code;
+  }
+  throw new Error('分配唯一核销码失败，请重试');
+}
+
+// 老库兼容：为历史预约幂等补齐数字核销码，并把已有凭证内容替换为新码。
+// 取消的预约原本 qr_payload 为空，只补 checkin_code 供追溯，不恢复凭证。
+async function ensureCheckinCodes() {
+  const [rows] = await pool.query(
+    'SELECT id, qr_payload FROM bookings WHERE checkin_code IS NULL ORDER BY created_at ASC'
+  );
+  for (const row of rows) {
+    const code = String(await allocateCheckinCode());
+    if (row.qr_payload) {
+      await pool.execute(
+        'UPDATE bookings SET checkin_code = ?, qr_payload = ? WHERE id = ? AND checkin_code IS NULL',
+        [code, code, row.id]
+      );
+    } else {
+      await pool.execute(
+        'UPDATE bookings SET checkin_code = ? WHERE id = ? AND checkin_code IS NULL',
+        [code, row.id]
+      );
+    }
+  }
+  if (rows.length) console.log('[mysql] 已为 ' + rows.length + ' 笔历史预约补齐 9 位数字核销码');
+}
+
+// 老库迁移：删除 user_id 主键，改用 uid 作为唯一主键（AUTO_INCREMENT，10000000 起）。
+// 同时把 bookings.user_id（字符串）按映射换成 bookings.uid（数字），最后删除不再需要的 uid_seq 表。
+// 所有 DDL 均幂等：重复启动不会重复执行；已有 uid 保持不变。
+async function migrateUsersToUidPk() {
+  const [cols] = await pool.query(
+    "SELECT COLUMN_NAME, COLUMN_KEY, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'"
+  );
+  const names = new Set((cols || []).map((r) => r.COLUMN_NAME));
+  const uidCol = (cols || []).find((r) => r.COLUMN_NAME === 'uid');
+
+  // 极老库：还没有 uid 列，先补一个可空列，后面统一改成自增主键（NULL 自动补号）
+  if (!names.has('uid')) {
+    await pool.query('ALTER TABLE users ADD COLUMN uid INT UNSIGNED NULL');
+    console.log('[mysql] users 表已补充 uid 列');
+  }
+
+  if (names.has('user_id')) {
+    // 备份映射：老 user_id → 已分配的 uid，用于把历史订单挂到新主键上
+    const [legacy] = await pool.query('SELECT user_id, uid FROM users');
+    const map = new Map();
+    for (const row of legacy) if (row.uid) map.set(String(row.user_id), Number(row.uid));
+
+    const [bookingCols] = await pool.query(
+      "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bookings'"
+    );
+    const bookingNames = new Set((bookingCols || []).map((r) => r.COLUMN_NAME));
+    if (!bookingNames.has('uid')) await pool.query('ALTER TABLE bookings ADD COLUMN uid INT UNSIGNED NULL AFTER id');
+    const [oldBookings] = await pool.query('SELECT id, user_id FROM bookings');
+    for (const b of oldBookings) {
+      const uid = map.get(String(b.user_id || '')) || 0;
+      if (uid) await pool.execute('UPDATE bookings SET uid = ? WHERE id = ?', [uid, b.id]);
+    }
+    await pool.query('UPDATE bookings SET uid = 0 WHERE uid IS NULL');
+
+    // users 主键切换：先解除老主键与 uid 唯一索引，再删 user_id，最后 uid 转正为自增主键
+    await pool.query('ALTER TABLE users DROP PRIMARY KEY');
+    const [uidIdx] = await pool.query('SHOW INDEX FROM users WHERE Key_name = "uid"');
+    if (uidIdx.length) await pool.query('ALTER TABLE users DROP INDEX uid'); // 老库 uid 列自带的唯一索引
+    await pool.query('ALTER TABLE users DROP COLUMN user_id');
+    await pool.query('ALTER TABLE bookings DROP COLUMN user_id');
+    console.log('[mysql] 用户表主键已由 user_id 迁移为 uid，历史订单已按 UID 重新关联');
+  }
+
+  const isPk = uidCol && uidCol.COLUMN_KEY === 'PRI';
+  const isAuto = uidCol && /auto_increment/i.test(uidCol.EXTRA || '');
+  if (!isPk || !isAuto) {
+    // 针对「uid 已存在但尚未成为自增主键」的半迁移状态，幂等修正
+    if (isPk) await pool.query('ALTER TABLE users DROP PRIMARY KEY');
+    else {
+      const [idx] = await pool.query('SHOW INDEX FROM users WHERE Key_name = "uid"');
+      if (idx.length) await pool.query('ALTER TABLE users DROP INDEX uid');
+    }
+    await pool.query(
+      'ALTER TABLE users MODIFY COLUMN uid INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, AUTO_INCREMENT=10000000'
+    );
+    console.log('[mysql] users.uid 已设置为自增主键（10000000 起）');
+  }
+
+  // uid_seq 已无用途：编号直接由 users.uid 自增产生，连同其中的注册时间一并移除
+  await pool.query('DROP TABLE IF EXISTS uid_seq');
+}
+
 async function ensureSchema() {
   for (const sql of SCHEMA) await pool.query(sql);
   await ensureMetaColumns();
+  await migrateUsersToUidPk();
+  await ensureBusinessColumns();
+  await ensureCheckinCodes();
 }
 
 // 初始化：测试连接并确保表存在。任何配置/连接失败都直接抛出，禁止静默降级。
@@ -197,16 +348,16 @@ async function loadState() {
     const meta = metaRows[0];
 
     const [userRows] = await conn.execute(
-      'SELECT user_id, openid, nickname, avatar, is_admin, created_at FROM users'
+      'SELECT uid, openid, nickname, avatar, is_admin, created_at FROM users'
     );
     const [bannerRows] = await conn.execute(
-      'SELECT id, image, title, active, regions, slots FROM banners'
+      'SELECT id, image, title, active, start_at, end_at, regions, slots, packages, notice FROM banners'
     );
     const [bookingRows] = await conn.execute(
-      `SELECT id, user_id, name, id_number, activity_id, activity_title,
-              region_id, region_name, slot_id, date, time_label, price,
+      `SELECT id, uid, name, id_number, activity_id, activity_title,
+              region_id, region_name, slot_id, package_id, package_name, checkin_code, date, time_label, price,
               status, qr_payload, refunded, refund_amount, created_at,
-              checked_at, canceled, canceled_at, refunded_at, qr_voided_at
+              checked_at, canceled, canceled_at, refunded_at, refund_by, qr_voided_at
        FROM bookings`
     );
     const [pastRows] = await conn.execute(
@@ -214,9 +365,6 @@ async function loadState() {
     );
     const [addrRows] = await conn.execute(
       'SELECT id, name, phone, detail FROM addresses'
-    );
-    const [noticeRows] = await conn.execute(
-      'SELECT intro, questions FROM notice WHERE id = 1'
     );
 
     const state = {
@@ -226,7 +374,7 @@ async function loadState() {
         adminAccount: meta.admin_account || 'admin',
       },
       users: userRows.map((u) => ({
-        userId: u.user_id,
+        uid: num(u.uid) || 0,
         openid: u.openid || undefined,
         nickname: u.nickname,
         avatar: u.avatar || '',
@@ -238,8 +386,12 @@ async function loadState() {
         image: b.image || '',
         title: b.title,
         active: !!b.active,
+        startAt: num(b.start_at),
+        endAt: num(b.end_at),
         regions: parseJson(b.regions, []),
         slots: parseJson(b.slots, []),
+        packages: parseJson(b.packages, []),
+        notice: parseJson(b.notice, null),
       })),
       pastEvents: pastRows.map((p) => ({
         id: p.id,
@@ -250,7 +402,7 @@ async function loadState() {
       })),
       bookings: bookingRows.map((b) => ({
         id: b.id,
-        userId: b.user_id,
+        uid: num(b.uid) || 0,
         name: b.name,
         idNumber: b.id_number,
         activityId: b.activity_id,
@@ -258,6 +410,9 @@ async function loadState() {
         regionId: b.region_id,
         regionName: b.region_name,
         slotId: b.slot_id,
+        packageId: b.package_id || '',
+        packageName: b.package_name || '',
+        checkinCode: b.checkin_code ? String(b.checkin_code) : '',
         date: b.date,
         timeLabel: b.time_label,
         price: num(b.price),
@@ -265,6 +420,7 @@ async function loadState() {
         qrPayload: b.qr_payload || '',
         refunded: !!b.refunded,
         refundAmount: num(b.refund_amount),
+        refundBy: b.refund_by || '',
         createdAt: num(b.created_at),
       })),
       addresses: addrRows.map((a) => ({
@@ -273,12 +429,6 @@ async function loadState() {
         phone: a.phone,
         detail: a.detail || '',
       })),
-      notice: noticeRows.length
-        ? {
-            intro: noticeRows[0].intro || '',
-            questions: parseJson(noticeRows[0].questions, []),
-          }
-        : undefined,
     };
 
     // 可空时间戳：只有存在时才挂上，保持与 JSON 文件结构一致
@@ -320,7 +470,6 @@ async function saveState(state) {
     await conn.execute('DELETE FROM past_events');
     await conn.execute('DELETE FROM addresses');
     await conn.execute('DELETE FROM users');
-    await conn.execute('DELETE FROM notice');
     await conn.execute('DELETE FROM meta');
 
     if (state.meta) {
@@ -335,10 +484,10 @@ async function saveState(state) {
     }
     for (const u of state.users || []) {
       await conn.execute(
-        `INSERT INTO users (user_id, openid, nickname, avatar, is_admin, created_at)
+        `INSERT INTO users (uid, openid, nickname, avatar, is_admin, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
         [
-          u.userId,
+          u.uid ? Number(u.uid) : null, // NULL 交给自增主键分配
           u.openid || null,
           u.nickname || '',
           u.avatar || '',
@@ -349,22 +498,22 @@ async function saveState(state) {
     }
     for (const b of state.banners || []) {
       await conn.execute(
-        `INSERT INTO banners (id, image, title, active, regions, slots)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, json(b.regions), json(b.slots)]
+        `INSERT INTO banners (id, image, title, active, start_at, end_at, regions, slots, packages, notice)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, num(b.startAt), num(b.endAt), json(b.regions), json(b.slots), json(b.packages), b.notice ? JSON.stringify(b.notice) : null]
       );
     }
     for (const b of state.bookings || []) {
       await conn.execute(
         `INSERT INTO bookings (
-           id, user_id, name, id_number, activity_id, activity_title,
-           region_id, region_name, slot_id, date, time_label, price,
-           status, qr_payload, refunded, refund_amount, created_at,
+           id, uid, name, id_number, activity_id, activity_title,
+           region_id, region_name, slot_id, package_id, package_name, checkin_code, date, time_label, price,
+           status, qr_payload, refunded, refund_amount, refund_by, created_at,
            checked_at, canceled, canceled_at, refunded_at, qr_voided_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           b.id,
-          b.userId || '',
+          b.uid ? Number(b.uid) : 0,
           b.name || '',
           b.idNumber || '',
           b.activityId || '',
@@ -372,6 +521,9 @@ async function saveState(state) {
           b.regionId || '',
           b.regionName || '',
           b.slotId || '',
+          b.packageId || '',
+          b.packageName || '',
+          b.checkinCode || null,
           b.date || '',
           b.timeLabel || '',
           num(b.price),
@@ -379,6 +531,7 @@ async function saveState(state) {
           b.qrPayload || '',
           b.refunded ? 1 : 0,
           num(b.refundAmount),
+          b.refundBy || null,
           num(b.createdAt),
           b.checkedAt === undefined ? null : num(b.checkedAt),
           b.canceled ? 1 : 0,
@@ -400,12 +553,6 @@ async function saveState(state) {
         [a.id, a.name || '', a.phone || '', a.detail || '']
       );
     }
-    if (state.notice) {
-      await conn.execute(
-        'INSERT INTO notice (id, intro, questions) VALUES (1, ?, ?)',
-        [state.notice.intro || '', json(state.notice.questions)]
-      );
-    }
     await conn.commit();
   } catch (e) {
     try {
@@ -419,7 +566,7 @@ async function saveState(state) {
 
 // ---------- 安全护栏 / 幂等导入 ----------
 // 仅统计业务表，不含 meta；用于判断库里是否已有真实业务数据。
-const BUSINESS_TABLES = ['users', 'banners', 'bookings', 'past_events', 'addresses', 'notice'];
+const BUSINESS_TABLES = ['users', 'banners', 'bookings', 'past_events', 'addresses'];
 
 async function businessRowCount(conn) {
   if (!conn) {
@@ -456,8 +603,7 @@ function stateBusinessCount(state) {
     (state.banners || []).length +
     (state.bookings || []).length +
     (state.pastEvents || []).length +
-    (state.addresses || []).length +
-    (state.notice ? 1 : 0)
+    (state.addresses || []).length
   );
 }
 
@@ -483,30 +629,30 @@ async function importStateIdempotent(state) {
     }
     for (const u of state.users || []) {
       await conn.execute(
-        `INSERT IGNORE INTO users (user_id, openid, nickname, avatar, is_admin, created_at)
+        `INSERT IGNORE INTO users (uid, openid, nickname, avatar, is_admin, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [u.userId, u.openid || null, u.nickname || '', u.avatar || '', u.isAdmin ? 1 : 0, num(u.createdAt)]
+        [u.uid ? Number(u.uid) : null, u.openid || null, u.nickname || '', u.avatar || '', u.isAdmin ? 1 : 0, num(u.createdAt)]
       );
     }
     for (const b of state.banners || []) {
       await conn.execute(
-        `INSERT IGNORE INTO banners (id, image, title, active, regions, slots) VALUES (?, ?, ?, ?, ?, ?)`,
-        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, json(b.regions), json(b.slots)]
+        `INSERT IGNORE INTO banners (id, image, title, active, start_at, end_at, regions, slots, packages, notice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, num(b.startAt), num(b.endAt), json(b.regions), json(b.slots), json(b.packages), b.notice ? JSON.stringify(b.notice) : null]
       );
     }
     for (const b of state.bookings || []) {
       await conn.execute(
         `INSERT IGNORE INTO bookings (
-           id, user_id, name, id_number, activity_id, activity_title,
-           region_id, region_name, slot_id, date, time_label, price,
-           status, qr_payload, refunded, refund_amount, created_at,
+           id, uid, name, id_number, activity_id, activity_title,
+           region_id, region_name, slot_id, package_id, package_name, checkin_code, date, time_label, price,
+           status, qr_payload, refunded, refund_amount, refund_by, created_at,
            checked_at, canceled, canceled_at, refunded_at, qr_voided_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          b.id, b.userId || '', b.name || '', b.idNumber || '',
+          b.id, Number(b.uid) || 0, b.name || '', b.idNumber || '',
           b.activityId || '', b.activityTitle || '', b.regionId || '', b.regionName || '',
-          b.slotId || '', b.date || '', b.timeLabel || '', num(b.price),
-          b.status || 'booked', b.qrPayload || '', b.refunded ? 1 : 0, num(b.refundAmount),
+          b.slotId || '', b.packageId || '', b.packageName || '', b.checkinCode || null, b.date || '', b.timeLabel || '', num(b.price),
+          b.status || 'booked', b.qrPayload || '', b.refunded ? 1 : 0, num(b.refundAmount), b.refundBy || null,
           num(b.createdAt), b.checkedAt === undefined ? null : num(b.checkedAt),
           b.canceled ? 1 : 0, b.canceledAt === undefined ? null : num(b.canceledAt),
           b.refundedAt === undefined ? null : num(b.refundedAt),
@@ -524,12 +670,6 @@ async function importStateIdempotent(state) {
       await conn.execute(
         'INSERT IGNORE INTO addresses (id, name, phone, detail) VALUES (?, ?, ?, ?)',
         [a.id, a.name || '', a.phone || '', a.detail || '']
-      );
-    }
-    if (state.notice) {
-      await conn.execute(
-        'INSERT IGNORE INTO notice (id, intro, questions) VALUES (1, ?, ?)',
-        [state.notice.intro || '', json(state.notice.questions)]
       );
     }
     await conn.commit();
@@ -558,6 +698,8 @@ module.exports = {
     return enabled;
   },
   init,
+  allocateUid,
+  allocateCheckinCode,
   loadState,
   saveState,
   importStateIdempotent,

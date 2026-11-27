@@ -42,11 +42,11 @@
 }
 
 .filter-active .filter-num {
-  color: #D17FA5;
+  color: #B44C7D;
 }
 
 .filter-active .filter-label {
-  color: #D17FA5;
+  color: #B44C7D;
   font-weight: 600;
 }
 
@@ -86,7 +86,7 @@
 .booking-price {
   font-size: 30rpx;
   font-weight: 700;
-  color: #D17FA5;
+  color: #B44C7D;
 }
 
 .booking-name {
@@ -103,26 +103,41 @@
   color: #1a9e6b;
 }
 
-/* 凭证 / 取消预约按钮行：单按钮占满，双按钮等分 */
+.booking-expired {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  color: #e08a3c;
+}
+
+/* 凭证 / 取消预约按钮行：单按钮占满，双按钮等分且尺寸完全一致 */
 .booking-actions {
   display: flex;
   gap: 16rpx;
   margin-top: 24rpx;
 }
 
+/* 两个按钮共用同一套盒子参数，避免按钮默认样式导致宽高/行高不一致 */
 .action-btn {
   flex: 1;
   min-width: 0;
   margin: 0;
   padding: 0;
-  font-size: 26rpx;
+  box-sizing: border-box;
   height: 72rpx;
   line-height: 72rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  border-radius: 44rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
 }
 
 /* 出示二维码凭证按钮：主题色实底 + 白字 */
 .btn-qr {
-  background: #E7A0C4;
+  background: #B44C7D;
   color: #ffffff;
 }
 
@@ -133,9 +148,6 @@
 .btn-cancel {
   background: #f5f7fa;
   color: #6b7280;
-  border-radius: 44rpx;
-  font-size: 26rpx;
-  font-weight: 600;
 }
 
 .btn-cancel::after {
@@ -147,7 +159,7 @@
   margin: 24rpx auto 0;
   width: 320rpx;
   font-size: 28rpx;
-  background: #E7A0C4;
+  background: #B44C7D;
 }
 
 /* ---------- 二维码凭证弹窗（页面正中居中，点击弹窗外关闭） ---------- */
@@ -223,8 +235,8 @@
   line-height: 1.6;
 }
 
-/* 预约订单页覆盖全局橙色标签/主按钮为统一主题色（不影响其他页面） */
+/* 预约订单页状态标签统一为品牌主题色 */
 .tag-booked {
-  background: #FCF0F6;
-  color: #D17FA5;
+  background: #FCEBF3;
+  color: #B44C7D;
 }

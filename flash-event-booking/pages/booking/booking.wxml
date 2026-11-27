@@ -6,7 +6,9 @@
     </view>
   </view>
 
-  <!-- 地区 / 日期：两列，标题在上，内容横向滑动选择 -->
+  <view class="window-tip" wx:if="{{windowTip}}">{{windowTip}}</view>
+
+  <!-- 地区 / 日期：同一模块，左对齐、内容横向滑动选择 -->
   <view class="card">
     <view class="pick-cols">
       <view class="pick-col">
@@ -38,7 +40,29 @@
     </view>
   </view>
 
+  <!-- 套餐 + 时间段：同一模块，左对齐（套餐价即支付金额，套餐数量独立、人数名额共用） -->
   <view class="card">
+    <view class="section-head">
+      <text class="section-title">选择套餐</text>
+    </view>
+    <view class="pkg-grid">
+      <view
+        wx:for="{{packages}}"
+        wx:key="id"
+        class="pkg {{selectedPackageId === item.id ? 'pkg-selected' : ''}} {{item.soldOut ? 'pkg-soldout' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onPackageTap"
+      >
+        <text class="pkg-name">{{item.name}}</text>
+        <view class="pkg-meta">
+          <text class="pkg-price">¥{{item.price}}</text>
+          <text class="pkg-left pkg-soldout-text" wx:if="{{item.soldOut}}">已售罄</text>
+          <text class="pkg-left" wx:else>余 {{item.remaining}} 份</text>
+        </view>
+      </view>
+    </view>
+    <view class="empty" wx:if="{{packages.length === 0}}">当前活动暂未配置套餐，请联系工作人员</view>
+    <view class="section-divider"></view>
     <view class="section-head">
       <text class="section-title">时间段</text>
     </view>
@@ -53,7 +77,7 @@
         <text class="slot-time">{{item.timeLabel}}</text>
         <text class="slot-left slot-full-text" wx:if="{{item.ended}}">已结束</text>
         <text class="slot-left slot-full-text" wx:elif="{{item.full}}">已约满</text>
-        <text class="slot-left" wx:else>剩余 {{item.remaining}} 位</text>
+        <text class="slot-left" wx:else>余 {{item.remaining}} 位</text>
       </view>
     </view>
     <view class="empty" wx:if="{{slots.length === 0}}">该日期暂无可约时间段</view>
@@ -88,9 +112,10 @@
       <text class="popup-title">确认支付</text>
       <view class="pay-summary">
         <view class="pay-row"><text class="pay-key">活动</text><text class="pay-val">{{bannerTitle}}</text></view>
+        <view class="pay-row"><text class="pay-key">套餐</text><text class="pay-val">{{selectedPackage.name}}</text></view>
         <view class="pay-row"><text class="pay-key">地区</text><text class="pay-val">{{regionNames[regionIndex]}}</text></view>
         <view class="pay-row"><text class="pay-key">时间</text><text class="pay-val">{{dates[dateIndex]}} {{selectedSlot.timeLabel}}</text></view>
-        <view class="pay-row pay-total"><text class="pay-key">金额</text><text class="pay-val pay-price">¥{{selectedSlot.price}}</text></view>
+        <view class="pay-row pay-total"><text class="pay-key">金额</text><text class="pay-val pay-price">¥{{selectedPackage.price}}</text></view>
       </view>
       <button class="btn-primary pay-confirm" disabled="{{paying}}" bindtap="onPayConfirm">{{paying ? '支付中…' : '微信支付'}}</button>
     </view>
@@ -101,6 +126,7 @@
     <view class="popup popup-center" catchtap="noop">
       <text class="popup-title">预约成功</text>
       <view class="pay-summary" wx:if="{{successBooking}}">
+        <view class="pay-row"><text class="pay-key">套餐</text><text class="pay-val">{{successBooking.packageName}}</text></view>
         <view class="pay-row"><text class="pay-key">地区</text><text class="pay-val">{{successBooking.regionName}}</text></view>
         <view class="pay-row"><text class="pay-key">时间</text><text class="pay-val">{{successBooking.date}} {{successBooking.timeLabel}}</text></view>
         <view class="pay-row"><text class="pay-key">金额</text><text class="pay-val">¥{{successBooking.price}}</text></view>
@@ -108,7 +134,7 @@
       <view class="qr-wrap">
         <canvas type="2d" id="qrCanvas" class="qr-canvas"></canvas>
       </view>
-      <text class="qr-tip">入场唯一凭证 · 请在预约时段内到场出示供管理员扫码核销，未在预约时间内核销的票款将自动退回</text>
+      <text class="qr-tip">请在预约时段内到场扫码核销，提前或超时不予通过；如需退款请在开始前 24 小时以上自助取消</text>
     </view>
   </view>
 </view>

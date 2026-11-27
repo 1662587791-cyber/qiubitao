@@ -70,7 +70,7 @@ Page({
     wx.showModal({
       title: '删除地址',
       content: '确定删除该地址吗？',
-      confirmColor: '#ff6b35',
+      confirmColor: '#B44C7D',
       success: (res) => {
         if (!res.confirm) return;
         store.removeAddress(id).then(() => {

@@ -180,6 +180,23 @@ function normalizeImageField(image, prefix) {
   return image;
 }
 
+// 头像只接受可长期访问的图片地址：站点 /uploads|/assets 路径或 http(s) 外链。
+// 微信 chooseAvatar 返回的 http://tmp/...、wxfile://... 是本机临时文件地址，换设备/重启即失效，不能入库。
+function isUsableImageUrl(value) {
+  if (typeof value !== 'string' || !value) return false;
+  if (/^\/(uploads|assets)\//.test(value)) return true;
+  if (/^data:image\//i.test(value)) return true; // 会在 normalizeAvatar 中落盘转换
+  return /^https?:\/\//i.test(value) && !/^https?:\/\/(tmp|store)\//i.test(value);
+}
+
+// 头像入库前归一：base64 → /uploads/avatar_xxx；临时路径等无效文本直接丢弃
+function normalizeAvatar(value) {
+  if (typeof value !== 'string') return '';
+  if (!value) return '';
+  const saved = normalizeImageField(value, 'avatar');
+  return isUsableImageUrl(saved) ? saved : '';
+}
+
 // 历史数据迁移：库里已存的 base64 图片一次性转成文件（启动时执行，有变更才落盘）
 async function migrateDataUrlImages(state) {
   let changed = false;
@@ -194,9 +211,15 @@ async function migrateDataUrlImages(state) {
   };
   (state.banners || []).forEach((b) => fix(b, 'image', 'banner'));
   (state.pastEvents || []).forEach((p) => fix(p, 'image', 'past'));
-  (state.users || []).forEach((u) => fix(u, 'avatar', 'avatar'));
+  (state.users || []).forEach((u) => {
+    fix(u, 'avatar', 'avatar');
+    if (u.avatar && !isUsableImageUrl(u.avatar)) {
+      u.avatar = ''; // 清理历史遗留的微信临时路径
+      changed = true;
+    }
+  });
   if (changed) {
-    console.log('[migrate] 已把 base64 图片迁移为文件，输出目录: server/uploads/');
+    console.log('[migrate] 已迁移 base64 图片并清理失效的临时图片地址，输出目录: server/uploads/');
     await saveDb(state);
   }
 }
@@ -205,7 +228,21 @@ function genId(prefix) {
   return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 }
 
-// 核销码校验值（由预约 id 派生，4 位数字）
+// 8 位数字 UID：由数据库独立序列表原子分配（10000000 起），不扫描用户表、不需要遍历取最大值。
+async function nextUid() {
+  if (db.enabled) return db.allocateUid();
+  // 仅兼容历史 JSON 存储；正式环境为 MySQL，不会走这里
+  return 10000000 + Math.floor(Math.random() * 90000000);
+}
+
+// 9 位数字核销码：由数据库独立序列表原子分配，所有活动共用一套序列，天然全局唯一。
+async function nextCheckinCode() {
+  if (db.enabled) return String(await db.allocateCheckinCode());
+  // 仅兼容历史 JSON 存储；正式环境为 MySQL，不会走这里
+  return String(100000000 + Math.floor(Math.random() * 900000000));
+}
+
+// 核销码校验值（由预约 id 派生，4 位数字）——仅兼容历史 FEB|... 格式
 function qrChecksum(id) {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
@@ -220,6 +257,17 @@ function pad2(n) {
   return n < 10 ? '0' + n : '' + n;
 }
 
+// 毫秒时间戳 → 本地可读时间；内部仍存 BIGINT，接口/后台展示统一用这个格式
+function formatTime(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n);
+  return (
+    d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+    ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds())
+  );
+}
+
 function dateStr(offsetDays) {
   const d = new Date(Date.now() + offsetDays * 86400000);
   return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
@@ -230,45 +278,90 @@ function todayStr() {
 }
 
 function ensureBannerShape(banner) {
+  // 预约开放窗口：毫秒时间戳，0 表示不限制（历史活动默认不限制）
+  banner.startAt = Number(banner.startAt) || 0;
+  banner.endAt = Number(banner.endAt) || 0;
   if (!Array.isArray(banner.regions)) banner.regions = [];
   if (!Array.isArray(banner.slots)) banner.slots = [];
-  return banner;
-}
-
-// ---------- 预约须知（后台可配置的问答展示） ----------
-const DEFAULT_NOTICE = {
-  intro:
-    '欢迎预约本次快闪活动。入场请出示预约二维码，凭码核销入场。同一身份证在同一地点同一时段仅可预约一次，可继续预约其他时段。请在预约时段内到场核销，未在预约时间内核销的票款将自动原路退回。如需取消，请在预约时段开始前 24 小时以上自助取消。现场请听从工作人员安排，注意人身与财物安全。',
-  questions: [
-    { id: 'nq1', title: '入场时需要出示什么凭证？', answer: '凭预约成功的唯一二维码到场核销入场' },
-    { id: 'nq2', title: '票款如何退回？', answer: '请在预约时段内到场核销；未在预约时间内核销的，票款由系统自动原路退回，无需手动申请' },
-    { id: 'nq3', title: '迟到或未到场怎么办？', answer: '未在预约时段内核销入场的，视为未到场，票款将自动原路退回' },
-    { id: 'nq4', title: '如何取消预约？', answer: '在预约时段开始前 24 小时以上，可在「预约订单」中自助取消；取消后票款原路退回、核销码作废，并释放预约资格，可重新预约。' },
-  ],
-};
-
-function ensureNotice(state) {
-  // 清空后的库保持空白，不再自动灌入默认须知
-  if (!state.notice || typeof state.notice !== 'object') {
-    state.notice = { intro: '', questions: [] };
+  if (!Array.isArray(banner.packages)) banner.packages = [];
+  // 须知按活动配置：每个活动独立一份；老活动从空的默认须知开始
+  if (!banner.notice || typeof banner.notice !== 'object') {
+    banner.notice = { intro: '', questions: [] };
   }
-  if (typeof state.notice.intro !== 'string') state.notice.intro = '';
-  if (!Array.isArray(state.notice.questions)) state.notice.questions = [];
-  // 兼容旧问卷结构（options + answer 下标）：归一为 { id, title, answer } 问答样式
-  state.notice.questions = state.notice.questions
+  if (typeof banner.notice.intro !== 'string') banner.notice.intro = '';
+  if (!Array.isArray(banner.notice.questions)) banner.notice.questions = [];
+  banner.notice.questions = banner.notice.questions
     .map((q) => {
       if (!q || typeof q !== 'object') return null;
       const title = typeof q.title === 'string' ? q.title : '';
       let answer = typeof q.answer === 'string' ? q.answer : '';
-      if (!answer && Array.isArray(q.options) && Number.isInteger(q.answer)) {
-        answer = q.options[q.answer] || '';
-      }
+      if (!answer && Array.isArray(q.options) && Number.isInteger(q.answer)) answer = q.options[q.answer] || '';
       if (!title || !answer) return null;
       return { id: q.id || genId('nq'), title, answer };
     })
     .filter(Boolean);
-  return state;
+  return banner;
 }
+
+// 后台填写的开放时间：datetime-local（YYYY-MM-DDTHH:mm）或毫秒时间戳；空值表示不限制。
+// 解析失败返回 NaN，由调用方给出明确报错，不静默写入错误时间。
+function parseWindowInput(value) {
+  if (value === '' || value === null || value === undefined) return 0;
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0;
+  const s = String(value).trim();
+  if (!s) return 0;
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (!m) return NaN;
+  const ms = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0)).getTime();
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+// 把开放窗口写入活动对象；返回错误（不修改对象）或 null
+function applyWindowPatch(banner, patch) {
+  const hasStart = Object.prototype.hasOwnProperty.call(patch, 'startAt');
+  const hasEnd = Object.prototype.hasOwnProperty.call(patch, 'endAt');
+  if (!hasStart && !hasEnd) return null;
+  const start = hasStart ? parseWindowInput(patch.startAt) : Number(banner.startAt) || 0;
+  const end = hasEnd ? parseWindowInput(patch.endAt) : Number(banner.endAt) || 0;
+  if (Number.isNaN(start) || Number.isNaN(end)) {
+    return { error: { code: 'INVALID_BOOKING_WINDOW', message: '开放时间格式不正确，请按 YYYY-MM-DD HH:mm 填写' } };
+  }
+  if (start && end && end <= start) {
+    return { error: { code: 'INVALID_BOOKING_WINDOW', message: '结束时间必须晚于开启时间' } };
+  }
+  banner.startAt = start;
+  banner.endAt = end;
+  return null;
+}
+
+// 预约开放窗口状态：unlimited（未设置）| upcoming（未开始）| open（进行中）| ended（已结束）
+function bookingWindowState(banner) {
+  const now = Date.now();
+  const start = Number(banner && banner.startAt) || 0;
+  const end = Number(banner && banner.endAt) || 0;
+  if (!start && !end) return 'unlimited';
+  if (start && now < start) return 'upcoming';
+  if (end && now > end) return 'ended';
+  return 'open';
+}
+
+// 对外输出的活动：补充可读时间与预约窗口状态，供小程序与管理端展示
+function decorateBanner(banner) {
+  const withImg = withImageData(banner);
+  const state = bookingWindowState(withImg);
+  return Object.assign({}, withImg, {
+    startAtText: withImg.startAt ? formatTime(withImg.startAt) : '',
+    endAtText: withImg.endAt ? formatTime(withImg.endAt) : '',
+    bookingWindowState: state,
+    bookingOpen: state === 'open' || state === 'unlimited',
+  });
+}
+
+// 预约须知已改为按活动配置（存于每个 banner.notice），全局须知已移除。
 
 // ---------- 初始化与演示数据 ----------
 function buildSeedDb() {
@@ -353,7 +446,6 @@ function buildSeedDb() {
     ],
     bookings: [],
     addresses: [],
-    notice: JSON.parse(JSON.stringify(DEFAULT_NOTICE)),
   };
 }
 
@@ -371,11 +463,16 @@ function buildEmptyDb() {
     pastEvents: [],
     bookings: [],
     addresses: [],
-    notice: { intro: '', questions: [] },
   };
 }
 
-let dbCache = null;
+// 数据一致性：不再使用进程内永久缓存（dbCache）。
+// 历史缺陷：loadDb() 首次读取后把整个状态放进 dbCache，后续所有读写都命中这份内存快照，
+// 永不失效。当后台管理端与小程序分属不同 Node 进程（或数据库被脚本/外部工具改动）时，
+// 读取方一直返回旧快照 —— 表现为“后台配置了活动，前端却拉不到”；更严重的是，
+// 持有旧快照的进程下一次写入会用旧数据全量覆盖 MySQL，导致新配置被静默冲掉。
+// 修复：每次 loadDb() 都实时从 MySQL 读取最新状态，写入基于最新状态，保证多进程可见。
+// 本项目数据量很小（几十条），全表读取开销可忽略。
 
 function normalize(state) {
   if (!state || typeof state !== 'object') return null;
@@ -386,12 +483,10 @@ function normalize(state) {
   if (!Array.isArray(state.bookings)) state.bookings = [];
   if (!Array.isArray(state.addresses)) state.addresses = [];
   state.banners.forEach(ensureBannerShape);
-  ensureNotice(state);
   return state;
 }
 
 async function loadDb() {
-  if (dbCache) return dbCache;
   if (!db.enabled) throw new Error('MySQL 未连接，禁止读写本地 JSON 文件');
 
   try {
@@ -400,10 +495,9 @@ async function loadDb() {
       const normalized = normalize(state);
       if (normalized) {
         const metaChanged = ensureAdminMeta(normalized); // 老库：补默认账号、明文密码升级为哈希
-        dbCache = normalized;
         if (metaChanged) await persist(normalized);
-        await migrateDataUrlImages(dbCache);
-        return dbCache;
+        await migrateDataUrlImages(normalized);
+        return normalized;
       }
     }
   } catch (e) {
@@ -428,7 +522,6 @@ async function loadDb() {
 async function persist(state) {
   if (!db.enabled) throw new Error('MySQL 未连接，禁止写入本地 JSON 文件');
   await db.saveState(state);
-  dbCache = state;
 }
 
 async function saveDb(state) {
@@ -449,15 +542,17 @@ async function init() {
 }
 
 // ---------- 用户 ----------
+// 用户唯一标识只有 uid（8 位数字，users 表自增主键）；不再有 user_id。
 async function upsertUser(payload) {
   const state = await loadDb();
-  let user = null;
-  if (payload.userId) {
-    user = state.users.find((u) => u.userId === payload.userId) || null;
-  }
+  const askedUid = Number(payload && payload.uid);
+  let user = Number.isFinite(askedUid) && askedUid > 0
+    ? state.users.find((u) => Number(u.uid) === askedUid) || null
+    : null;
   if (!user) {
     user = {
-      userId: payload.userId || genId('u'),
+      uid: await nextUid(),
+      openid: typeof payload.openid === 'string' ? payload.openid : undefined,
       nickname: '微信用户',
       avatar: '',
       isAdmin: false, // 管理员标识：仅可通过管理端「管理员」页设置，用户端无法自行提升
@@ -466,28 +561,28 @@ async function upsertUser(payload) {
     state.users.push(user);
   }
   if (typeof payload.nickname === 'string' && payload.nickname) user.nickname = payload.nickname;
-  if (typeof payload.avatar === 'string') user.avatar = normalizeImageField(payload.avatar, 'avatar');
+  if (typeof payload.avatar === 'string') user.avatar = normalizeAvatar(payload.avatar);
   const res = await saveDb(state);
   return res.error ? res : { data: user, error: null };
 }
 
-async function getUser(userId) {
+async function getUser(uid) {
   const state = await loadDb();
-  return state.users.find((u) => u.userId === userId) || null;
+  const key = Number(uid);
+  return Number.isFinite(key) && key > 0 ? state.users.find((u) => Number(u.uid) === key) || null : null;
 }
 
-// 微信登录：以 openid 作为稳定 userId，实现同一微信号跨设备数据互通。
-// 首次用 openid 登录时，若客户端带来旧的本地随机 userId（migrateUserId），
-// 则把该旧账号的管理员标识、头像昵称与全部预约记录迁移到 openid 账号，避免历史数据丢失。
+// 微信登录：以 openid 绑定 UID（同一微信号跨设备数据互通）。
+// 首次用 openid 登录时，若客户端带来本机旧账号的 uid（migrateUid），
+// 则把该旧账号的管理员标识、头像昵称与全部预约记录迁移到微信账号，避免历史数据丢失。
 async function loginByWeChat(payload) {
   const openid = String((payload && payload.openid) || '').trim();
   if (!openid) return { data: null, error: { code: 'INVALID_OPENID', message: '微信身份标识无效' } };
-  const userId = 'wx_' + openid; // 加前缀与本地随机账号区分
   const state = await loadDb();
-  let user = state.users.find((u) => u.userId === userId) || null;
+  let user = state.users.find((u) => u.openid === openid) || null;
   if (!user) {
     user = {
-      userId,
+      uid: await nextUid(),
       openid,
       nickname: '微信用户',
       avatar: '',
@@ -496,23 +591,22 @@ async function loginByWeChat(payload) {
     };
     state.users.push(user);
 
-    // 迁移旧本地账号：管理员标识 / 头像昵称 / 预约记录
-    const migrateId = String((payload && payload.migrateUserId) || '').trim();
-    if (migrateId && migrateId !== userId) {
-      const old = state.users.find((u) => u.userId === migrateId);
-      if (old) {
+    const migrateUid = Number((payload && payload.migrateUid) || 0);
+    if (Number.isFinite(migrateUid) && migrateUid > 0 && migrateUid !== user.uid) {
+      const old = state.users.find((u) => Number(u.uid) === migrateUid);
+      if (old && old !== user) {
         user.isAdmin = !!old.isAdmin;
         if (old.nickname && old.nickname !== '微信用户') user.nickname = old.nickname;
         if (old.avatar) user.avatar = old.avatar;
-        state.users = state.users.filter((u) => u.userId !== migrateId); // 移除旧账号，避免重复
+        state.bookings.forEach((bk) => {
+          if (Number(bk.uid) === migrateUid) bk.uid = user.uid; // 历史预约改挂微信账号
+        });
+        state.users = state.users.filter((u) => u !== old); // 移除旧账号，避免重复
       }
-      state.bookings.forEach((bk) => {
-        if (bk.userId === migrateId) bk.userId = userId;
-      });
     }
   }
   if (typeof payload.nickname === 'string' && payload.nickname) user.nickname = payload.nickname;
-  if (typeof payload.avatar === 'string' && payload.avatar) user.avatar = normalizeImageField(payload.avatar, 'avatar');
+  if (typeof payload.avatar === 'string' && payload.avatar) user.avatar = normalizeAvatar(payload.avatar);
   const res = await saveDb(state);
   return res.error ? res : { data: user, error: null };
 }
@@ -521,25 +615,29 @@ async function loginByWeChat(payload) {
 // 用户列表（含管理员标识）：支持按 UID / 昵称搜索，UID 精确与前缀匹配优先。
 // 用户量大时无需遍历全部列表，默认只返回最近 20 位。
 function userMatchRank(user, keyword) {
-  const id = String(user.userId || '').toLowerCase();
+  const uid = String(user.uid || '');
   const nickname = String(user.nickname || '').toLowerCase();
-  if (id === keyword) return 4;
-  if (id.startsWith(keyword)) return 3;
+  if (uid && uid === keyword) return 6;
+  if (uid && uid.startsWith(keyword)) return 5;
   if (nickname.startsWith(keyword)) return 2;
-  if (id.indexOf(keyword) >= 0 || nickname.indexOf(keyword) >= 0) return 1;
+  if (nickname.indexOf(keyword) >= 0) return 1;
   return 0;
 }
 
-async function listUsers(keyword, limit) {
+async function listUsers(keyword, limit, onlyAdmins) {
   const state = await loadDb();
   const kw = String(keyword || '').trim().toLowerCase();
   let list = state.users.map((u) => ({
-    userId: u.userId,
+    uid: Number(u.uid) || 0,
     nickname: u.nickname,
     avatar: u.avatar || '',
     isAdmin: !!u.isAdmin,
     createdAt: u.createdAt,
+    createdAtText: formatTime(u.createdAt), // 后台直接展示可读注册时间
   }));
+  // 管理员模块默认只展示已被赋权的用户；按关键词搜索时在全量用户中查找，
+  // 否则将无法找到普通用户并为其赋权。
+  if (onlyAdmins && !kw) list = list.filter((u) => u.isAdmin);
   if (kw) {
     list = list
       .map((u) => ({ u, rank: userMatchRank(u, kw) }))
@@ -554,25 +652,28 @@ async function listUsers(keyword, limit) {
   return { data: list.slice(0, size), error: null };
 }
 
-// 设置 / 取消管理员
-async function setUserAdmin(userId, isAdmin) {
+// 设置 / 取消管理员（只按 UID 定位）
+async function setUserAdmin(uid, isAdmin) {
   const state = await loadDb();
-  const user = state.users.find((u) => u.userId === userId);
+  const key = Number(uid);
+  const user = Number.isFinite(key) && key > 0
+    ? state.users.find((u) => Number(u.uid) === key) || null
+    : null;
   if (!user) return { data: null, error: { code: 'NOT_FOUND', message: '用户不存在' } };
   user.isAdmin = !!isAdmin;
   const res = await saveDb(state);
-  return res.error ? res : { data: { userId: user.userId, isAdmin: user.isAdmin }, error: null };
+  return res.error ? res : { data: { uid: user.uid, isAdmin: user.isAdmin }, error: null };
 }
 
 // ---------- 活动（Banner） ----------
 async function getBanners() {
   const state = await loadDb();
-  return { data: state.banners.filter((b) => b.active).map(withImageData), error: null };
+  return { data: state.banners.filter((b) => b.active).map(ensureBannerShape).map(decorateBanner), error: null };
 }
 
 async function getAllBanners() {
   const state = await loadDb();
-  return { data: state.banners.map(ensureBannerShape).map(withImageData), error: null };
+  return { data: state.banners.map(ensureBannerShape).map(decorateBanner), error: null };
 }
 
 function findBanner(state, id) {
@@ -586,8 +687,12 @@ async function addBanner(payload) {
     image: normalizeImageField(payload.image, 'banner') || '',
     title: (payload.title || '').trim(),
     active: true,
+    startAt: 0,
+    endAt: 0,
     regions: [],
     slots: [],
+    packages: [],
+    notice: { intro: '', questions: [] },
   };
   state.banners.push(banner);
   const res = await saveDb(state);
@@ -601,6 +706,8 @@ async function updateBanner(id, patch) {
   if (typeof patch.title === 'string') banner.title = patch.title.trim();
   if (typeof patch.image === 'string' && patch.image) banner.image = normalizeImageField(patch.image, 'banner');
   if (typeof patch.active === 'boolean') banner.active = patch.active;
+  const windowError = applyWindowPatch(banner, patch);
+  if (windowError) return windowError;
   const res = await saveDb(state);
   return res.error ? res : { data: banner, error: null };
 }
@@ -687,12 +794,22 @@ async function addSlotBatch(bannerId, payload) {
   if (!banner.regions.some((r) => r.id === payload.regionId)) {
     return { data: null, error: { code: 'INVALID_PAYLOAD', message: '该地区不属于当前活动' } };
   }
-  const timeLabels = Array.isArray(payload.timeLabels) ? payload.timeLabels.filter(Boolean) : [];
-  if (timeLabels.length === 0) {
+  const rawLabels = Array.isArray(payload.timeLabels) ? payload.timeLabels.filter(Boolean) : [];
+  if (rawLabels.length === 0) {
     return { data: null, error: { code: 'INVALID_PAYLOAD', message: '请至少选择一个时间段' } };
   }
+  // 时间段统一归一为 HH:MM-HH:MM 并去重；格式非法直接拒绝，避免产生无法核销的时段
+  const timeLabels = [];
+  for (const raw of rawLabels) {
+    const label = normalizeTimeLabel(raw);
+    if (!label) {
+      return { data: null, error: { code: 'INVALID_PAYLOAD', message: '时间段格式不正确：' + raw + '（应为 HH:MM-HH:MM）' } };
+    }
+    if (timeLabels.indexOf(label) === -1) timeLabels.push(label);
+  }
   const capacity = Number(payload.capacity);
-  const price = Number(payload.price);
+  // 价格改由套餐承担：时段价格变为可选，未提供时按 0 存（仅供历史兼容展示）
+  const price = payload.price === undefined || payload.price === null || payload.price === '' ? 0 : Number(payload.price);
   if (!isFinite(capacity) || capacity <= 0) {
     return { data: null, error: { code: 'INVALID_PAYLOAD', message: '预约位数必须为正整数' } };
   }
@@ -741,6 +858,119 @@ async function clearActivitySlots(bannerId) {
   return res.error ? res : { data: true, error: null };
 }
 
+// ---------- 活动套餐 ----------
+// 套餐按「活动 + 地区」配置：每个套餐有自己的总数 quantity 与已售 sold，同一地区所有时段共用库存。
+// 时段的 capacity/booked 是「每个时间段的人数名额」，被该地区所有套餐共用。
+// 历史套餐没有 regionId 时视为通用套餐，仍可展示；新建套餐必须指定地区。
+function normalizePackage(p) {
+  return {
+    id: p.id || genId('pkg'),
+    regionId: p.regionId ? String(p.regionId) : '',
+    name: String(p.name || '').trim(),
+    price: Math.round(Number(p.price || 0) * 100) / 100,
+    quantity: Math.max(0, Math.floor(Number(p.quantity || 0))),
+    sold: Math.max(0, Math.floor(Number(p.sold || 0))),
+  };
+}
+
+function validRegion(banner, regionId) {
+  return Array.isArray(banner.regions) && banner.regions.some((r) => r.id === regionId);
+}
+
+async function getPackages(bannerId, regionId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
+  if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
+  if (!Array.isArray(banner.packages)) banner.packages = [];
+  const list = regionId
+    ? banner.packages.filter((p) => !p.regionId || p.regionId === regionId)
+    : banner.packages;
+  return { data: list, error: null };
+}
+
+async function addPackage(bannerId, payload) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
+  if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
+  if (!Array.isArray(banner.packages)) banner.packages = [];
+  const regionId = String((payload && payload.regionId) || '').trim();
+  if (!regionId || !validRegion(banner, regionId)) {
+    return { data: null, error: { code: 'INVALID_PAYLOAD', message: '请选择该套餐适用的地区' } };
+  }
+  const name = String((payload && payload.name) || '').trim();
+  if (!name) return { data: null, error: { code: 'INVALID_PAYLOAD', message: '请填写套餐名称' } };
+  const price = Number(payload.price);
+  if (!isFinite(price) || price < 0) {
+    return { data: null, error: { code: 'INVALID_PAYLOAD', message: '价格格式不正确' } };
+  }
+  const quantity = Number(payload.quantity);
+  if (!isFinite(quantity) || quantity < 0 || Math.floor(quantity) !== quantity) {
+    return { data: null, error: { code: 'INVALID_PAYLOAD', message: '数量必须为非负整数' } };
+  }
+  const pkg = normalizePackage({ ...payload, regionId, name, price, quantity, sold: 0 });
+  banner.packages.push(pkg);
+  const res = await saveDb(state);
+  return res.error ? res : { data: pkg, error: null };
+}
+
+async function updatePackage(bannerId, pkgId, patch) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
+  if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
+  if (!Array.isArray(banner.packages)) banner.packages = [];
+  const pkg = banner.packages.find((p) => p.id === pkgId);
+  if (!pkg) return { data: null, error: { code: 'NOT_FOUND', message: '套餐不存在' } };
+  if (patch.regionId !== undefined) {
+    const regionId = String(patch.regionId || '').trim();
+    if (!regionId || !validRegion(banner, regionId)) {
+      return { data: null, error: { code: 'INVALID_PAYLOAD', message: '请选择有效的适用地区' } };
+    }
+    pkg.regionId = regionId;
+  }
+  if (typeof patch.name === 'string') {
+    const name = patch.name.trim();
+    if (!name) return { data: null, error: { code: 'INVALID_PAYLOAD', message: '套餐名称不能为空' } };
+    pkg.name = name;
+  }
+  if (patch.price !== undefined) {
+    const price = Number(patch.price);
+    if (!isFinite(price) || price < 0) {
+      return { data: null, error: { code: 'INVALID_PAYLOAD', message: '价格格式不正确' } };
+    }
+    pkg.price = Math.round(price * 100) / 100;
+  }
+  if (patch.quantity !== undefined) {
+    const quantity = Number(patch.quantity);
+    if (!isFinite(quantity) || quantity < 0 || Math.floor(quantity) !== quantity) {
+      return { data: null, error: { code: 'INVALID_PAYLOAD', message: '数量必须为非负整数' } };
+    }
+    // 数量不得低于已售，避免出现 sold > quantity 的负值库存
+    if (quantity < (pkg.sold || 0)) {
+      return { data: null, error: { code: 'INVALID_PAYLOAD', message: '数量不能小于已售数量 ' + pkg.sold } };
+    }
+    pkg.quantity = quantity;
+  }
+  const res = await saveDb(state);
+  return res.error ? res : { data: pkg, error: null };
+}
+
+async function removePackage(bannerId, pkgId) {
+  const state = await loadDb();
+  const banner = findBanner(state, bannerId);
+  if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
+  if (!Array.isArray(banner.packages)) banner.packages = [];
+  const pkg = banner.packages.find((p) => p.id === pkgId);
+  if (!pkg) return { data: null, error: { code: 'NOT_FOUND', message: '套餐不存在' } };
+  // 已被预约的套餐不允许删除，否则历史预约的套餐快照无处可查、库存无法回退
+  const used = state.bookings.some((b) => b.packageId === pkgId && !b.canceled);
+  if (used) {
+    return { data: null, error: { code: 'PACKAGE_IN_USE', message: '该套餐已有预约记录，不能删除；可将数量改为 0 使其停售' } };
+  }
+  banner.packages = banner.packages.filter((p) => p.id !== pkgId);
+  const res = await saveDb(state);
+  return res.error ? res : { data: true, error: null };
+}
+
 // ---------- 预约 ----------
 async function createBooking(payload) {
   const state = await loadDb();
@@ -762,8 +992,39 @@ async function createBooking(payload) {
   if (slotEnded(hit.slot.date, hit.slot.timeLabel)) {
     return { data: null, error: { code: 'SLOT_ENDED', message: '该时段已结束，无法预约' } };
   }
+  // 预约开放窗口由后台按活动配置；窗口外一律不接受新预约
+  const windowState = bookingWindowState(hit.banner);
+  if (windowState === 'upcoming') {
+    return {
+      data: null,
+      error: { code: 'BOOKING_NOT_STARTED', message: '预约尚未开放，开放时间：' + formatTime(hit.banner.startAt) },
+    };
+  }
+  if (windowState === 'ended') {
+    return {
+      data: null,
+      error: { code: 'BOOKING_CLOSED', message: '预约已结束，结束时间：' + formatTime(hit.banner.endAt) },
+    };
+  }
   if (hit.slot.booked >= hit.slot.capacity) {
     return { data: null, error: { code: 'SLOT_FULL', message: '该时段已约满' } };
+  }
+  // 套餐校验：必须选择当前活动、且适用于该时段的地区的套餐；无 regionId 的历史套餐视为通用。
+  if (!Array.isArray(hit.banner.packages)) hit.banner.packages = [];
+  const pkg = hit.banner.packages.find(
+    (p) => p.id === payload.packageId && (!p.regionId || p.regionId === hit.slot.regionId)
+  );
+  if (!pkg) {
+    const crossRegion = hit.banner.packages.some((p) => p.id === payload.packageId);
+    return {
+      data: null,
+      error: crossRegion
+        ? { code: 'PACKAGE_REGION_MISMATCH', message: '该套餐不适用于所选地区，请重新选择' }
+        : { code: 'PACKAGE_NOT_FOUND', message: '请选择有效的套餐' },
+    };
+  }
+  if ((pkg.sold || 0) >= pkg.quantity) {
+    return { data: null, error: { code: 'PACKAGE_SOLD_OUT', message: '该套餐已售罄，请选择其他套餐' } };
   }
   // 新规则：同一身份信息（身份证号）+ 同一地点 + 同一日期时段只能预约一次；
   // 已取消（canceled=true）的记录资格已释放，不再计入；其他地点/时段仍可正常预约。
@@ -772,7 +1033,7 @@ async function createBooking(payload) {
     if (bk.canceled) return false;
     const sameIdentity = idNorm
       ? normalizeIdNumber(bk.idNumber) === idNorm
-      : bk.userId === payload.userId; // 历史数据无身份证时回退到 userId
+      : Number(bk.uid) === Number(payload.uid); // 历史数据无身份证时回退到 UID
     return (
       sameIdentity &&
       bk.regionId === hit.slot.regionId &&
@@ -784,9 +1045,13 @@ async function createBooking(payload) {
     return { data: null, error: { code: 'DUPLICATED', message: '该身份信息已预约过此地点的此时段，可改约其他时段' } };
   }
   hit.slot.booked += 1;
+  pkg.sold = (pkg.sold || 0) + 1; // 套餐库存独立扣减（与时段人数名额分开）
+  // 核销码在写入前由数据库序列分配，保证跨活动全局唯一；写入失败时号作废也不复用
+  const checkinCode = await nextCheckinCode();
   const booking = {
     id: genId('bk'),
-    userId: payload.userId,
+    checkinCode,
+    uid: Number(payload.uid) || 0,
     name,
     idNumber: payload.idNumber,
     activityId: hit.banner.id,
@@ -794,45 +1059,82 @@ async function createBooking(payload) {
     regionId: hit.slot.regionId,
     regionName: hit.region ? hit.region.name : '未知地区',
     slotId: hit.slot.id,
+    packageId: pkg.id,
+    packageName: pkg.name,
     date: hit.slot.date,
     timeLabel: hit.slot.timeLabel,
-    price: hit.slot.price,
+    price: pkg.price, // 价格取所选套餐，而非时段
+
     status: 'booked', // booked | checked
-    qrPayload: buildQrPayload('bk_pending'), // 占位，保存后回填
+    // 二维码与明文凭证均为纯数字核销码
+    qrPayload: checkinCode,
     refunded: false,
     refundAmount: 0,
     createdAt: Date.now(),
   };
-  booking.qrPayload = buildQrPayload(booking.id);
   state.bookings.push(booking);
   const res = await saveDb(state);
   if (res.error) {
     hit.slot.booked -= 1;
+    pkg.sold = (pkg.sold || 0) - 1;
     return res;
   }
   return { data: booking, error: null };
 }
 
-// 时段是否已结束：日期早于今天，或当天但结束时间已过（系统自动识别过期，无需人工标记）
-function slotEnded(date, timeLabel) {
-  const today = todayStr();
-  if (date < today) return true;
-  if (date > today) return false;
-  const m = /^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/.exec(timeLabel || '');
-  if (!m) return false; // 非标准格式的时间段不自动判过期
-  const endMin = Number(m[3]) * 60 + Number(m[4]);
-  const now = new Date();
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-  return nowMin >= endMin;
+// 时间段文案归一：兼容 - – — ~ ～ 等连接符与个位小时，统一为 HH:MM-HH:MM（半角连字符）
+function normalizeTimeLabel(raw) {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*[-–—~～]\s*(\d{1,2}):(\d{2})\s*$/.exec(String(raw || ''));
+  if (!m) return '';
+  const sh = Number(m[1]), sm = Number(m[2]), eh = Number(m[3]), em = Number(m[4]);
+  if (sh > 23 || eh > 23 || sm > 59 || em > 59) return '';
+  const p = (n) => (n < 10 ? '0' + n : String(n));
+  const start = p(sh) + ':' + m[2];
+  const end = p(eh) + ':' + m[4];
+  if (start === end) return '';
+  return start + '-' + end;
 }
 
-// 预约时段开始时刻（北京时间 UTC+8 对应的 UTC 毫秒）：date=YYYY-MM-DD，timeLabel=HH:MM-HH:MM
-function slotStartMs(date, timeLabel) {
+// 预约时段的绝对时间窗口（北京时间 UTC+8）：date=YYYY-MM-DD，timeLabel=HH:MM-HH:MM
+// 返回 null 表示时段格式异常，依赖该时段的核销/取消操作应拒绝执行
+function slotWindowMs(date, timeLabel) {
   const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
-  const t = /^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/.exec(timeLabel || '');
-  if (!d || !t) return 0;
+  const label = normalizeTimeLabel(timeLabel);
+  if (!d || !label) return null;
+  const t = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(label);
+  const startMin = Number(t[1]) * 60 + Number(t[2]);
+  const endMin = Number(t[3]) * 60 + Number(t[4]);
+  if (startMin === endMin) return null;
+  const dayMs = Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]));
   // 北京时间 = UTC+8，把本地钟面时间减 8 小时换成 UTC 得到绝对时刻
-  return Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]) - 8, Number(t[2]));
+  const beijingOffset = 8 * 60 * 60 * 1000;
+  const start = dayMs + startMin * 60 * 1000 - beijingOffset;
+  let end = dayMs + endMin * 60 * 1000 - beijingOffset;
+  if (end <= start) end += 24 * 60 * 60 * 1000; // 跨零点时段
+  return { start, end };
+}
+
+// 预约时段开始时刻（UTC 毫秒），异常时段返回 0
+function slotStartMs(date, timeLabel) {
+  const w = slotWindowMs(date, timeLabel);
+  return w ? w.start : 0;
+}
+
+// 时段是否已结束：以该时段结束时刻为准（系统自动识别过期，无需人工标记）
+function slotEnded(date, timeLabel) {
+  const w = slotWindowMs(date, timeLabel);
+  if (!w) return false; // 非标准格式的时间段不自动判过期
+  return Date.now() >= w.end;
+}
+
+// 核销窗口：open=时段内可核销，upcoming=未到时段，expired=时段已结束，invalid=时段信息异常
+function checkInPhase(date, timeLabel) {
+  const w = slotWindowMs(date, timeLabel);
+  if (!w) return 'invalid';
+  const now = Date.now();
+  if (now < w.start) return 'upcoming';
+  if (now >= w.end) return 'expired';
+  return 'open';
 }
 
 // 身份信息归一：身份证号统一大写去空格（历史数据可能为空）
@@ -848,35 +1150,24 @@ function isValidChineseName(name) {
 // 预约时段开始前 24 小时以上可自助取消
 const CANCEL_LEAD_MS = 24 * 60 * 60 * 1000;
 
-// displayStatus：booked（正常）| checked（已核销）| canceled（已取消，含用户主动取消与超时过期）
+// displayStatus：booked（正常）| checked（已核销）| canceled（已取消）
+// 超时未核销的订单不再自动取消/自动退款，仅以 expired 标记提示，等待管理员后台手动退款；核销仅限对应时段内。
 function decorateBooking(booking) {
   let displayStatus = booking.status;
   if (booking.canceled) displayStatus = 'canceled';
-  else if (booking.status === 'booked' && slotEnded(booking.date, booking.timeLabel)) displayStatus = 'canceled';
-  return Object.assign({}, booking, { displayStatus });
+  else if (booking.status === 'checked') displayStatus = 'checked';
+  // 已退款订单（用户提前取消 / 管理员退款）归入「已取消」，不再展示取消按钮
+  else if (booking.refunded) displayStatus = 'canceled';
+  const phase = checkInPhase(booking.date, booking.timeLabel);
+  const expired = displayStatus === 'booked' && phase === 'expired';
+  return Object.assign({}, booking, { displayStatus, expired, checkInPhase: phase });
 }
 
-// 未核销自动退款扫描：预约时段已结束仍未核销 → 票款自动原路退回（演示环境模拟到账）
-async function sweepAutoRefund(state) {
-  let changed = 0;
-  const now = Date.now();
-  for (const bk of state.bookings) {
-    if (bk.status === 'booked' && !bk.refunded && slotEnded(bk.date, bk.timeLabel)) {
-      bk.refunded = true;
-      bk.refundAmount = bk.price;
-      bk.refundedAt = now;
-      changed += 1;
-    }
-  }
-  if (changed > 0) await saveDb(state);
-  return changed;
-}
-
-async function getBookingsByUser(userId) {
+async function getBookingsByUser(uid) {
   const state = await loadDb();
-  await sweepAutoRefund(state);
+  const key = Number(uid);
   const list = state.bookings
-    .filter((b) => b.userId === userId)
+    .filter((b) => Number(b.uid) === key)
     .map(decorateBooking)
     .sort((a, b) => (a.date + a.timeLabel < b.date + b.timeLabel ? 1 : -1));
   return { data: list, error: null };
@@ -884,16 +1175,31 @@ async function getBookingsByUser(userId) {
 
 async function getAllBookings() {
   const state = await loadDb();
-  await sweepAutoRefund(state);
   const list = state.bookings
     .map(decorateBooking)
     .sort((a, b) => b.createdAt - a.createdAt);
   return { data: list, error: null };
 }
 
-// 取消预约：开始前 24 小时以上可自助取消
+// 管理端订单搜索：按姓名或身份证号（支持部分匹配）跨活动查找，最多返回 50 条
+async function searchBookings(keyword) {
+  const state = await loadDb();
+  const kw = String(keyword || '').trim().toLowerCase();
+  if (!kw) return { data: [], error: null };
+  const list = state.bookings
+    .filter((b) =>
+      String(b.name || '').toLowerCase().indexOf(kw) >= 0 ||
+      String(b.idNumber || '').toLowerCase().indexOf(kw) >= 0
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 50)
+    .map(decorateBooking);
+  return { data: list, error: null };
+}
+
+// 用户自助取消预约：仅开始前 24 小时以上允许，取消即全额退款；其他情况一律不可自助取消/退款，只走管理员后台退款
 // 效果：全额退款 + 核销码作废 + 释放预约名额与预约资格（同一身份可再次预约该时段）
-async function cancelBooking(id, userId) {
+async function cancelBooking(id, uid) {
   const state = await loadDb();
   const booking = state.bookings.find((b) => b.id === id);
   if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
@@ -903,7 +1209,11 @@ async function cancelBooking(id, userId) {
   if (booking.status === 'checked') {
     return { data: null, error: { code: 'ALREADY_CHECKED', message: '该预约已核销，无法取消' } };
   }
-  if (userId && booking.userId !== userId) {
+  // 票款已退回（用户取消 / 管理员退款）的订单禁止再次操作，避免重复退款
+  if (booking.refunded) {
+    return { data: null, error: { code: 'ALREADY_REFUNDED', message: '该订单票款已退回，无需重复操作' } };
+  }
+  if (uid && Number(booking.uid) !== Number(uid)) {
     return { data: null, error: { code: 'NO_PERMISSION', message: '只能取消本人的预约' } };
   }
   const startMs = slotStartMs(booking.date, booking.timeLabel);
@@ -921,22 +1231,27 @@ async function cancelBooking(id, userId) {
   booking.refunded = true;
   booking.refundAmount = booking.price;
   booking.refundedAt = now;
+  booking.refundBy = 'user';
   // 核销码作废：清空 payload；历史流传的旧扫码也会被 canceled 拦截
   booking.qrPayload = '';
   booking.qrVoidedAt = now;
-  // 释放名额：对应时段 booked 计数回退
+  // 释放名额：对应时段 booked 计数回退（人数名额，所有套餐共用）
   const banner = state.banners.find((b) => Array.isArray(b.slots) && b.slots.some((s) => s.id === booking.slotId));
   const slot = banner && banner.slots.find((s) => s.id === booking.slotId);
   if (slot && slot.booked > 0) slot.booked -= 1;
+  // 释放套餐库存：按预约时记录的套餐快照回退（套餐库存独立）
+  if (banner && booking.packageId) {
+    const pkg = (banner.packages || []).find((p) => p.id === booking.packageId);
+    if (pkg && pkg.sold > 0) pkg.sold -= 1;
+  }
 
   const res = await saveDb(state);
   return res.error ? res : { data: decorateBooking(booking), error: null };
 }
 
-// 核销：仅标记入场，不再触发退款（未在预约时间内核销的票款由系统自动退回）
+// 核销：只能核销该订单预约时间段内的入场，提前或超时均拒绝；仅标记入场，不触发退款
 async function checkInBooking(id) {
   const state = await loadDb();
-  await sweepAutoRefund(state);
   const booking = state.bookings.find((b) => b.id === id);
   if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
   if (booking.canceled) {
@@ -946,7 +1261,18 @@ async function checkInBooking(id) {
     return { data: null, error: { code: 'ALREADY_CHECKED', message: '该预约已核销过，请勿重复扫码' } };
   }
   if (booking.refunded && booking.status === 'booked') {
-    return { data: null, error: { code: 'REFUNDED', message: '该预约已超过预约时间未核销，票款已自动退款，无法核销' } };
+    return { data: null, error: { code: 'REFUNDED', message: '该预约已退款，无法核销' } };
+  }
+  // 核销时间窗：以订单自身的预约日期与时间段为准，提前 / 超时均不予通过
+  const phase = checkInPhase(booking.date, booking.timeLabel);
+  if (phase === 'invalid') {
+    return { data: null, error: { code: 'INVALID_TIME', message: '预约时段信息异常，无法核销，请联系管理员' } };
+  }
+  if (phase === 'upcoming') {
+    return { data: null, error: { code: 'CHECKIN_TOO_EARLY', message: '未到预约时间段，提前核销不予通过' } };
+  }
+  if (phase === 'expired') {
+    return { data: null, error: { code: 'CHECKIN_EXPIRED', message: '预约时间段已结束，超时核销不予通过' } };
   }
   booking.status = 'checked';
   booking.checkedAt = Date.now();
@@ -954,18 +1280,60 @@ async function checkInBooking(id) {
   return res.error ? res : { data: decorateBooking(booking), error: null };
 }
 
-// 解析二维码内容并核销：格式 FEB|<bookingId>|<checksum>
+// 解析核销码并核销：新格式为 9 位纯数字（全局唯一）；兼容历史 FEB|<bookingId>|<checksum> 二维码
 async function checkInByCode(code) {
   const raw = String(code || '').trim();
-  const parts = raw.split('|');
-  if (parts.length !== 3 || parts[0] !== 'FEB') {
-    return { data: null, error: { code: 'INVALID_CODE', message: '二维码无效，请扫描用户预约凭证码' } };
+  if (!raw) {
+    return { data: null, error: { code: 'INVALID_CODE', message: '核销码为空' } };
   }
-  const [, bookingId, checksum] = parts;
-  if (qrChecksum(bookingId) !== Number(checksum)) {
-    return { data: null, error: { code: 'INVALID_CODE', message: '二维码校验失败，凭证可能被篡改' } };
+  const state = await loadDb();
+  let booking = null;
+  if (/^\d{9,12}$/.test(raw)) {
+    booking = state.bookings.find((b) => (b.checkinCode && b.checkinCode === raw) || (!b.checkinCode && b.qrPayload === raw));
+    if (!booking) {
+      return { data: null, error: { code: 'INVALID_CODE', message: '核销码不存在，请核对后重试' } };
+    }
+  } else {
+    const parts = raw.split('|');
+    if (parts.length !== 3 || parts[0] !== 'FEB') {
+      return { data: null, error: { code: 'INVALID_CODE', message: '核销码无效，请扫描用户预约凭证' } };
+    }
+    const [, bookingId, checksum] = parts;
+    if (qrChecksum(bookingId) !== Number(checksum)) {
+      return { data: null, error: { code: 'INVALID_CODE', message: '二维码校验失败，凭证可能被篡改' } };
+    }
+    booking = state.bookings.find((b) => b.id === bookingId);
+    if (!booking) {
+      return { data: null, error: { code: 'INVALID_CODE', message: '预约不存在' } };
+    }
   }
-  return checkInBooking(bookingId);
+  return checkInBooking(booking.id);
+}
+
+// 管理员手工退款：全额原路退回并作废核销码（仅未核销且未退款的在约订单可退，含已过期订单）
+async function adminRefundBooking(id) {
+  const state = await loadDb();
+  const booking = state.bookings.find((b) => b.id === id);
+  if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
+  if (booking.canceled) {
+    return { data: null, error: { code: 'ALREADY_CANCELED', message: '该预约已取消，无需重复退款' } };
+  }
+  if (booking.status === 'checked') {
+    return { data: null, error: { code: 'ALREADY_CHECKED', message: '该预约已核销入场，无法退款' } };
+  }
+  if (booking.refunded) {
+    return { data: null, error: { code: 'ALREADY_REFUNDED', message: '该预约已退款，请勿重复操作' } };
+  }
+  const now = Date.now();
+  booking.refunded = true;
+  booking.refundAmount = booking.price;
+  booking.refundedAt = now;
+  booking.refundBy = 'admin';
+  // 核销码作废：退款后凭证立即失效
+  booking.qrPayload = '';
+  booking.qrVoidedAt = now;
+  const res = await saveDb(state);
+  return res.error ? res : { data: decorateBooking(booking), error: null };
 }
 
 // ---------- 往期活动 ----------
@@ -1035,20 +1403,27 @@ async function removeAddress(id) {
   return res.error ? res : { data: true, error: null };
 }
 
-// ---------- 预约须知 ----------
-async function getNotice() {
+// ---------- 预约须知（按活动配置） ----------
+async function getActivityNotice(bannerId) {
   const state = await loadDb();
-  ensureNotice(state);
-  return { data: state.notice, error: null };
+  const banner = findBanner(state, bannerId);
+  if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
+  return { data: banner.notice, error: null };
 }
 
-async function saveNotice(notice) {
+async function saveActivityNotice(bannerId, notice) {
   const state = await loadDb();
-  ensureNotice(state);
-  if (notice && typeof notice.intro === 'string') state.notice.intro = notice.intro;
-  if (notice && Array.isArray(notice.questions)) state.notice.questions = notice.questions;
+  const banner = findBanner(state, bannerId);
+  if (!banner) return { data: null, error: { code: 'NOT_FOUND', message: '活动不存在' } };
+  ensureBannerShape(banner);
+  if (notice && typeof notice.intro === 'string') banner.notice.intro = notice.intro;
+  if (notice && Array.isArray(notice.questions)) {
+    banner.notice.questions = notice.questions
+      .filter((q) => q && typeof q.title === 'string' && q.title.trim() && typeof q.answer === 'string' && q.answer.trim())
+      .map((q) => ({ id: q.id || genId('nq'), title: q.title.trim(), answer: q.answer.trim() }));
+  }
   const res = await saveDb(state);
-  return res.error ? res : { data: state.notice, error: null };
+  return res.error ? res : { data: banner.notice, error: null };
 }
 
 // ---------- 管理员账号密码 ----------
@@ -1068,20 +1443,16 @@ async function loginAdmin(payload) {
   };
 }
 
-// 修改账号 / 密码：必须携带有效令牌并验证当前密码；新密码至少 6 位。
+// 修改账号 / 密码：必须携带有效管理令牌（无需输入当前密码）；新密码至少 6 位。
 async function changeAdminCredentials(payload, token) {
   const state = await loadDb();
   const session = await verifyAdminToken(token);
   if (session.error) {
     return { data: null, error: session.error };
   }
-  const oldPassword = String((payload && payload.oldPassword) || '');
   const newAccount = String((payload && (payload.newAccount || payload.account)) || '').trim();
   const newPassword = String((payload && (payload.newPassword || payload.password)) || '');
   const confirmPassword = payload && payload.confirmPassword !== undefined ? String(payload.confirmPassword) : '';
-  if (!verifyPassword(oldPassword, state.meta.adminPassword)) {
-    return { data: null, error: { code: 'WRONG_PASSWORD', message: '当前密码不正确' } };
-  }
   if (!/^[A-Za-z0-9_.-]{3,32}$/.test(newAccount)) {
     return { data: null, error: { code: 'INVALID_ACCOUNT', message: '账号需为 3-32 位字母、数字、下划线、点或短横线' } };
   }
@@ -1127,8 +1498,16 @@ module.exports = {
   cancelBooking,
   getBookingsByUser,
   getAllBookings,
+  searchBookings,
   checkInBooking,
   checkInByCode,
+  adminRefundBooking,
+  getPackages,
+  addPackage,
+  updatePackage,
+  removePackage,
+  getActivityNotice,
+  saveActivityNotice,
   getPastEvents,
   addPastEvent,
   removePastEvent,
@@ -1140,10 +1519,9 @@ module.exports = {
   loginByWeChat,
   listUsers,
   setUserAdmin,
+  formatTime,
   loginAdmin,
   verifyAdminToken,
   changeAdminCredentials,
   checkAdminPassword,
-  getNotice,
-  saveNotice,
 };

@@ -1,5 +1,9 @@
 <view class="page">
-  <!-- 问答展示（后台可配置） -->
+  <!-- 须知说明（按活动配置） -->
+  <view class="card" wx:if="{{intro}}">
+    <view class="qa-intro">{{intro}}</view>
+  </view>
+  <!-- 问答展示（按活动配置） -->
   <view class="card" wx:if="{{questions.length > 0}}">
     <view class="qa-item" wx:for="{{questions}}" wx:key="id">
       <view class="qa-row">

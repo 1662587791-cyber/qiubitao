@@ -73,6 +73,16 @@ function inTriangle(px, py, ax, ay, bx, by, cx, cy) {
   return !(hasNeg && hasPos);
 }
 
+// 圆角矩形填充（返回值 >0 表示在形状内）
+function fillRoundRect(px, py, x0, y0, x1, y1, r) {
+  return -sdRoundRect(px, py, x0, y0, x1, y1, r);
+}
+
+// 圆角矩形描边（返回值 >0 表示落在描边内）
+function strokeRoundRect(px, py, x0, y0, x1, y1, r, w) {
+  return -(Math.abs(sdRoundRect(px, py, x0, y0, x1, y1, r)) - w / 2);
+}
+
 function drawIcon(kind, color) {
   const data = Buffer.alloc(SIZE * SIZE * 4);
   const [R, G, B] = color;
@@ -82,15 +92,14 @@ function drawIcon(kind, color) {
       // coverage = 各形状并集
       const shapes = [];
       if (kind === 'activity') {
-        // 去掉日历外框：仅保留品牌爱心 + 顶部两枚装订点，图标更简洁
-        // 顶部装订环（两枚）
-        shapes.push(3.2 + 0.5 - Math.hypot(px - 31, py - 16));
-        shapes.push(3.2 + 0.5 - Math.hypot(px - 50, py - 16));
-        // 居中放大的爱心（品牌元素）：两个圆 + 下方三角尖角
-        const l = 11 - Math.hypot(px - 32, py - 44);
-        const r = 11 - Math.hypot(px - 49, py - 44);
-        const tri = inTriangle(px, py, 21, 47, 60, 47, 40.5, 70) ? 1 : -1;
-        shapes.push(Math.max(l, r, tri));
+        // 日历：外框 + 表头分隔线 + 顶部两枚装订环 + 日期点阵
+        shapes.push(strokeRoundRect(px, py, 15, 19, 66, 68, 6, 4));
+        shapes.push(fillRoundRect(px, py, 17, 30, 64, 34, 2));
+        shapes.push(fillRoundRect(px, py, 26, 10, 31, 27, 2.5));
+        shapes.push(fillRoundRect(px, py, 50, 10, 55, 27, 2.5));
+        for (const cx of [28, 40.5, 53]) {
+          for (const cy of [46, 58]) shapes.push(3.1 - Math.hypot(px - cx, py - cy));
+        }
       } else {
         // 人像：头 + 肩部半圆
         shapes.push(13.5 + 0.5 - Math.hypot(px - 40.5, py - 21.5));
@@ -112,12 +121,12 @@ function hexToRgb(hex) {
 
 const outDir = path.join(__dirname, '..', 'assets', 'icons');
 fs.mkdirSync(outDir, { recursive: true });
-// 主色更新为贴合粉紫背景的紫色（#ff6b35），未选中为柔和灰紫
+// 激活态统一为品牌主色粉（与后台管理端一致），未选中为柔和灰
 const jobs = [
   ['activity.png', '#9aa0a6', 'activity'],
-  ['activity-active.png', '#ff6b35', 'activity'],
+  ['activity-active.png', '#B44C7D', 'activity'],
   ['profile.png', '#9aa0a6', 'profile'],
-  ['profile-active.png', '#ff6b35', 'profile'],
+  ['profile-active.png', '#B44C7D', 'profile'],
 ];
 for (const [name, hex, kind] of jobs) {
   const png = encodePNG(SIZE, SIZE, drawIcon(kind, hexToRgb(hex)));

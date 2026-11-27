@@ -8,27 +8,34 @@ CREATE TABLE IF NOT EXISTS meta (
   admin_account VARCHAR(191) NOT NULL DEFAULT 'admin'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- users 表以 uid 为唯一主键（8 位数字，AUTO_INCREMENT 从 10000000 起）；user_id 已废弃删除。
+-- uid_seq 序列表已删除，不再单独记录分配时间；注册时间保存在 users.created_at（毫秒时间戳，接口返回可读格式）。
 CREATE TABLE IF NOT EXISTS users (
-  user_id VARCHAR(191) NOT NULL PRIMARY KEY,
+  uid INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   openid VARCHAR(191) NULL,
   nickname VARCHAR(255) NOT NULL DEFAULT '',
-  avatar TEXT NULL,
+  avatar VARCHAR(500) NULL DEFAULT '',
   is_admin TINYINT(1) NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB AUTO_INCREMENT=10000000 DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS banners (
   id VARCHAR(191) NOT NULL PRIMARY KEY,
   image TEXT NULL,
   title VARCHAR(255) NOT NULL DEFAULT '',
   active TINYINT(1) NOT NULL DEFAULT 1,
+  -- 预约开放窗口（毫秒时间戳，0 表示不限制）；由 db.js 自动兼容老库补列
+  start_at BIGINT NOT NULL DEFAULT 0,
+  end_at BIGINT NOT NULL DEFAULT 0,
   regions JSON NULL,
-  slots JSON NULL
+  slots JSON NULL,
+  packages JSON NULL,
+  notice JSON NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS bookings (
   id VARCHAR(191) NOT NULL PRIMARY KEY,
-  user_id VARCHAR(191) NOT NULL DEFAULT '',
+  uid INT UNSIGNED NOT NULL DEFAULT 0,
   name VARCHAR(255) NOT NULL DEFAULT '',
   id_number VARCHAR(64) NOT NULL DEFAULT '',
   activity_id VARCHAR(191) NOT NULL DEFAULT '',
@@ -36,6 +43,9 @@ CREATE TABLE IF NOT EXISTS bookings (
   region_id VARCHAR(191) NOT NULL DEFAULT '',
   region_name VARCHAR(255) NOT NULL DEFAULT '',
   slot_id VARCHAR(191) NOT NULL DEFAULT '',
+  package_id VARCHAR(191) NOT NULL DEFAULT '',
+  package_name VARCHAR(255) NOT NULL DEFAULT '',
+  checkin_code VARCHAR(20) NULL UNIQUE,
   date VARCHAR(20) NOT NULL DEFAULT '',
   time_label VARCHAR(50) NOT NULL DEFAULT '',
   price DECIMAL(10,2) NOT NULL DEFAULT 0,
@@ -43,6 +53,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   qr_payload VARCHAR(255) NOT NULL DEFAULT '',
   refunded TINYINT(1) NOT NULL DEFAULT 0,
   refund_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+  refund_by VARCHAR(20) NULL,
   created_at BIGINT NOT NULL,
   checked_at BIGINT NULL,
   canceled TINYINT(1) NOT NULL DEFAULT 0,
@@ -66,8 +77,6 @@ CREATE TABLE IF NOT EXISTS addresses (
   detail TEXT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS notice (
-  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
-  intro TEXT NULL,
-  questions JSON NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- notice（全局须知）与 checkin_seq（旧核销码序列表）均已废弃并已从库中删除：
+-- 须知改为按活动存于 banners.notice；核销码改为 bookings.checkin_code 唯一索引 + 随机分配。
+-- 废弃表数据可在删除前的备份文件（server/backups/mysql_*.sql）中找回。

@@ -51,21 +51,23 @@ page {
   margin: 10rpx 12rpx;
   border-radius: 28rpx;
   overflow: hidden;
-  transform: scale(0.92);
-  opacity: 0.7;
-  transition: transform 0.3s ease, opacity 0.3s ease;
   position: relative;
+  background: #f2eef1;
+  opacity: 0.82;
+  /* 只做透明度过渡，不做 scale，避免自动轮播时卡片缩放导致视觉抖动 */
+  transition: opacity 0.25s ease;
 }
 
 .banner-active {
-  transform: scale(1);
   opacity: 1;
 }
 
+/* 图片先占位再淡入，避免加载完成瞬间从空白闪现造成闪烁 */
 .banner-image {
   width: 100%;
   height: 100%;
   display: block;
+  background: #f2eef1;
 }
 
 .banner-caption {
@@ -73,8 +75,14 @@ page {
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 40rpx 28rpx 24rpx;
+  padding: 40rpx 28rpx 16rpx;
   background: linear-gradient(180deg, rgba(15, 18, 25, 0) 0%, rgba(15, 18, 25, 0.65) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+}
+
+.caption-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -91,24 +99,24 @@ page {
   font-size: 24rpx;
 }
 
+/* 圆点叠加在 banner 底部渐变内，深色底上用半透明白 + 品牌浅粉激活 */
 .banner-dots {
   display: flex;
   justify-content: center;
-  margin-top: 8rpx;
 }
 
 .dot {
   width: 12rpx;
   height: 12rpx;
   border-radius: 6rpx;
-  background: #d5d9de;
+  background: rgba(255, 255, 255, 0.45);
   margin: 0 6rpx;
   transition: width 0.3s ease, background 0.3s ease;
 }
 
 .dot-active {
   width: 36rpx;
-  background: #E7A0C4;
+  background: #F2C6DC;
 }
 
 /* ---------- 往期活动 ---------- */
