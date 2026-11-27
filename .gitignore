@@ -37,3 +37,7 @@ server/config.json
 server/data/
 server/uploads/
 server/backups/
+
+# WeChat Pay local credentials and data backups (never commit)
+server/wechatpay.local.json
+server/backup/

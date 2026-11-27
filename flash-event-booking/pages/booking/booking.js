@@ -328,7 +328,7 @@ Page({
     if (!this.data.paying) this.setData({ showPay: false });
   },
 
-  // 支付（演示）：真实环境需接入微信支付商户并替换此处逻辑
+  // 支付确认：创建订单后按订单支付状态分支 —— 需支付订单调起 wx.requestPayment，免费订单直接出票
   onPayConfirm() {
     if (this.data.paying) return;
     const user = store.getUser();
@@ -354,15 +354,75 @@ Page({
           this.refreshPackages();
           return;
         }
-        this.setData({ showPay: false, showSuccess: true, successBooking: payResult.data }, () => {
-          // 弹窗渲染完成后在画布上绘制核销二维码
-          this.drawSuccessQr();
-        });
-        // 服务端已扣减套餐库存与人数名额：清空本地选中态并按真实库存同步，避免重复扣减展示
-        this.setData({ selectedPackageId: '', selectedPackage: null });
+        const bk = payResult.data;
+        this.setData({ showPay: false, successBooking: bk, selectedPackageId: '', selectedPackage: null });
         this.refreshPackages({ keepSelection: false, autoSelect: false });
         this.refreshSlots();
+        if (bk.payStatus === 'unpaid') {
+          // 需要支付的活动：调起微信支付，成功后展示核销二维码
+          this.startWechatPay(bk);
+          return;
+        }
+        // 免费活动：直接展示预约成功与核销二维码
+        this.setData({ showSuccess: true }, () => this.drawSuccessQr());
       });
+  },
+
+  // 发起微信支付（JSAPI）：支付参数全部来自服务端；取消/失败时订单保留，可到「我的预约」继续支付
+  startWechatPay(bk) {
+    const user = store.getUser();
+    wx.showLoading({ title: '发起支付', mask: true });
+    store.createPayment(bk.id, user.uid).then((payRes) => {
+      wx.hideLoading();
+      if (payRes.error) {
+        wx.showModal({
+          title: '支付未完成',
+          content: payRes.error.message + '。订单已保留，15 分钟内可在「我的预约」中继续支付',
+          showCancel: false,
+        });
+        return;
+      }
+      const p = payRes.data.payment;
+      wx.requestPayment({
+        timeStamp: p.timeStamp,
+        nonceStr: p.nonceStr,
+        package: p.package,
+        signType: p.signType,
+        paySign: p.paySign,
+        success: () => this.waitForPaid(bk.id),
+        fail: (err) => {
+          const canceled = /cancel/i.test(String((err && err.errMsg) || ''));
+          wx.showModal({
+            title: canceled ? '已取消支付' : '支付未完成',
+            content: '订单已保留，请于 15 分钟内在「我的预约」中继续支付，超时未支付订单将自动关闭',
+            showCancel: false,
+          });
+        },
+      });
+    });
+  },
+
+  // 支付后轮询服务端确认（支付成功以服务端通知/查单结果为准，最多等待约 5 秒）
+  waitForPaid(bookingId, attempt) {
+    const n = attempt || 0;
+    const user = store.getUser();
+    store.getPayStatus(bookingId, user ? user.uid : '').then((res) => {
+      if (!res.error && res.data.payStatus === 'paid') {
+        if (this.data.successBooking && this.data.successBooking.id === bookingId) {
+          this.setData({ showSuccess: true }, () => this.drawSuccessQr());
+        }
+        return;
+      }
+      if (n < 5) {
+        setTimeout(() => this.waitForPaid(bookingId, n + 1), 1000);
+      } else {
+        wx.showModal({
+          title: '支付处理中',
+          content: '支付结果确认稍有延迟，稍后可在「我的预约」中查看订单状态',
+          showCancel: false,
+        });
+      }
+    });
   },
 
   drawSuccessQr() {

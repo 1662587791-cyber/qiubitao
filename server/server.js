@@ -98,6 +98,7 @@ function readBody(req) {
       if (raw.length > 20 * 1024 * 1024) req.destroy(); // 20MB 上限（含 base64 图片）
     });
     req.on('end', () => {
+      req.rawBody = raw; // 保留原始报文：微信支付回调验签必须使用未经改写的字节流
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
@@ -336,6 +337,55 @@ async function handleApi(req, res, pathname, query) {
   if (pathname === '/api/bookings/checkin-code' && method === 'POST') {
     const result = await store.checkInByCode(body.code);
     return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
+  // ---------- 微信支付（APIv3 · JSAPI） ----------
+  // 发起支付：校验订单归属与支付状态后调 JSAPI 下单，返回 wx.requestPayment 参数（金额由服务端按订单快照计算）
+  if (parts[1] === 'bookings' && parts[3] === 'pay' && parts.length === 4 && method === 'POST') {
+    const result = await store.createPayment(parts[2], body.uid);
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  // 支付结果查询（通知兜底）：未支付时服务端主动查微信订单并同步状态
+  if (parts[1] === 'bookings' && parts[3] === 'pay-status' && parts.length === 4 && method === 'GET') {
+    const result = await store.getPayStatus(parts[2], query.get('uid') || '');
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+  // 微信支付异步通知：必须先验签（用原始报文），再解密 resource，最后幂等落库
+  // 应答格式为微信支付规范：成功 {"code":"SUCCESS"}；失败返回 5xx 让微信重试
+  if (pathname === '/api/pay/notify' && method === 'POST') {
+    const wxpay = require('./lib/wechatpay');
+    const rawBody = req.rawBody || '';
+    const verify = await wxpay.verifyNotifySignature(rawBody, req.headers);
+    if (verify.error) {
+      console.error('[wxpay] 回调验签失败：' + verify.error.message);
+      return send(res, 401, { code: 'FAIL', message: '验签失败' });
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch (e) {
+      return send(res, 400, { code: 'FAIL', message: '通知报文解析失败' });
+    }
+    const eventType = String(parsed.event_type || '');
+    const decrypted = wxpay.decryptNotifyResource(parsed.resource || {});
+    if (decrypted.error) {
+      console.error('[wxpay] 回调解密失败：' + decrypted.error.message);
+      return send(res, 400, { code: 'FAIL', message: '解密失败' });
+    }
+    let result;
+    if (eventType === 'TRANSACTION.SUCCESS') {
+      result = await store.processPayNotification(decrypted.data);
+    } else if (eventType === 'REFUND.SUCCESS') {
+      result = await store.processRefundNotification(decrypted.data);
+    } else {
+      return send(res, 200, { code: 'SUCCESS', message: '忽略事件 ' + eventType });
+    }
+    // 金额不一致等异常：回 5xx 触发微信重试，同时服务端日志可追溯
+    if (!result.handled) {
+      console.error('[wxpay] 通知处理未受理：' + (result.reason || 'unknown'));
+      return send(res, 500, { code: 'FAIL', message: result.reason || '处理失败' });
+    }
+    return send(res, 200, { code: 'SUCCESS', message: '成功' });
   }
 
   // 往期活动

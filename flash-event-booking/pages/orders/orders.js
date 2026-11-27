@@ -9,6 +9,14 @@ const FILTERS = [
   { key: 'canceled', label: '已取消' },
 ];
 
+// 支付倒计时文案：x 分 y 秒（不足 1 分钟显示秒）
+function payRemainingText(ms) {
+  const total = Math.max(0, Math.ceil(Number(ms) / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? m + ' 分 ' + s + ' 秒' : s + ' 秒';
+}
+
 Page({
   data: {
     user: null,
@@ -46,7 +54,10 @@ Page({
         if (counts[b.displayStatus] !== undefined) counts[b.displayStatus] += 1;
       }
       // canCancel：开始前 24 小时以上才展示「取消预约」按钮（服务端再做最终校验）
-      const decorated = bookings.map((b) => Object.assign({}, b, { canCancel: store.canCancelBooking(b) }));
+      const decorated = bookings.map((b) => Object.assign({}, b, {
+        canCancel: store.canCancelBooking(b),
+        payRemainingText: b.canPay ? payRemainingText(b.payRemainingMs) : '',
+      }));
       const filtered = decorated.filter((b) => b.displayStatus === this.data.activeFilter);
       this.setData({ user, loaded: true, counts, filteredBookings: filtered });
     });
@@ -69,18 +80,22 @@ Page({
   // 取消预约：二次确认后调用后端（退款 + 核销码作废 + 释放预约资格）
   onCancelTap(e) {
     const id = e.currentTarget.dataset.id;
+    const booking = this.data.filteredBookings.find((b) => b.id === id) || {};
+    const unpaid = booking.payStatus === 'unpaid';
     wx.showModal({
       title: '取消预约',
-      content: '距预约时段开始前 24 小时以上可取消，取消后票款原路退回、核销码作废，确定取消吗？',
+      content: unpaid
+        ? '订单尚未支付，取消后将释放名额与资格，确定取消吗？'
+        : '距预约时段开始前 24 小时以上可取消，取消后票款将原路退回、核销码作废，确定取消吗？',
       confirmText: '确定取消',
       confirmColor: '#B44C7D',
       success: (r) => {
-        if (r.confirm) this.doCancel(id);
+        if (r.confirm) this.doCancel(id, unpaid);
       },
     });
   },
 
-  doCancel(id) {
+  doCancel(id, unpaid) {
     const user = this.data.user;
     if (!user || !id) return;
     wx.showLoading({ title: '处理中' });
@@ -90,18 +105,51 @@ Page({
         wx.showToast({ title: res.error.message, icon: 'none' });
         return;
       }
-      wx.showToast({ title: '已取消，票款已原路退回', icon: 'success' });
+      wx.showToast({ title: unpaid ? '已取消，名额已释放' : '已取消，票款将原路退回', icon: 'success' });
       this.refresh();
     });
   },
 
-  // 出示二维码凭证（核销后不可再出示）
+  // 去支付：调起微信支付（支付参数来自服务端），完成后刷新订单状态
+  onPayTap(e) {
+    const id = e.currentTarget.dataset.id;
+    const user = this.data.user;
+    if (!user || !id) return;
+    wx.showLoading({ title: '发起支付', mask: true });
+    store.createPayment(id, user.uid).then((res) => {
+      wx.hideLoading();
+      if (res.error) {
+        wx.showToast({ title: res.error.message, icon: 'none' });
+        this.refresh();
+        return;
+      }
+      const p = res.data.payment;
+      wx.requestPayment({
+        timeStamp: p.timeStamp,
+        nonceStr: p.nonceStr,
+        package: p.package,
+        signType: p.signType,
+        paySign: p.paySign,
+        success: () => {
+          wx.showToast({ title: '支付成功', icon: 'success' });
+          this.refresh();
+        },
+        fail: () => this.refresh(),
+      });
+    });
+  },
+
+  // 出示二维码凭证（核销后不可再出示；未支付订单先完成支付）
   onShowQr(e) {
     const id = e.currentTarget.dataset.id;
     const booking = this.data.filteredBookings.find((b) => b.id === id);
     if (!booking) return;
     if (booking.displayStatus !== 'booked') {
       wx.showToast({ title: '该预约不在可核销状态', icon: 'none' });
+      return;
+    }
+    if (booking.payStatus === 'unpaid') {
+      wx.showToast({ title: '请先完成支付后再出示凭证', icon: 'none' });
       return;
     }
     this.setData({ showQr: true, qrBooking: booking }, () => {

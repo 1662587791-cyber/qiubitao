@@ -342,3 +342,12 @@
 /* 预约页主按钮：与全局品牌主色统一 */
 .footer-btn, .realname-confirm, .pay-confirm { background: #B44C7D; }
 .pay-confirm[disabled] { background: #E8CBDA; }
+
+.pay-tip {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: #9aa0a6;
+  text-align: center;
+  line-height: 1.5;
+}

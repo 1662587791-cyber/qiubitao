@@ -29,9 +29,14 @@
         <text class="booking-price">¥{{item.price}}</text>
       </view>
       <text class="booking-name">实名：{{item.name}}</text>
+      <text class="booking-pay" wx:if="{{item.payStatus === 'unpaid' && !item.canceled && !item.refunded}}">{{item.canPay ? '待支付（剩余 ' + item.payRemainingText + '），请尽快完成支付' : '支付已超时，订单即将关闭'}}</text>
+      <text class="booking-expired" wx:if="{{item.expired && !item.refunded && item.payStatus === 'paid'}}">预约时段已结束，未核销订单请联系管理员处理退款</text>
       <text class="booking-refund" wx:if="{{item.refunded}}">{{item.refundBy === 'admin' ? '管理员已退款' : '已退款'}} ¥{{item.refundAmount}}</text>
-      <text class="booking-expired" wx:if="{{item.expired && !item.refunded}}">预约时段已结束，未核销订单请联系管理员处理退款</text>
-      <view class="booking-actions" wx:if="{{item.displayStatus === 'booked'}}">
+      <view class="booking-actions" wx:if="{{item.displayStatus === 'booked' && item.payStatus === 'unpaid' && !item.canceled && !item.refunded}}">
+        <button class="action-btn btn-pay" data-id="{{item.id}}" bindtap="onPayTap">去支付 ¥{{item.price}}</button>
+        <button class="btn-cancel action-btn" data-id="{{item.id}}" bindtap="onCancelTap">取消预约</button>
+      </view>
+      <view class="booking-actions" wx:elif="{{item.displayStatus === 'booked' && item.payStatus === 'paid'}}">
         <button class="action-btn btn-qr" data-id="{{item.id}}" bindtap="onShowQr">出示二维码凭证</button>
         <button class="btn-cancel action-btn" wx:if="{{item.canCancel}}" data-id="{{item.id}}" bindtap="onCancelTap">取消预约</button>
       </view>

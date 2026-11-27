@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const db = require('./db');
+const wxpay = require('./wechatpay');
 // 上传图片落盘目录（小程序 <image> 对超大 base64 data URL 渲染不可靠，统一存为文件、接口返回 URL）
 const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
 const THUMB_DIR = path.join(UPLOAD_DIR, 'thumbs'); // 小尺寸缩略图：真机预览不走网络域名校验，base64 直接渲染
@@ -228,6 +229,82 @@ function genId(prefix) {
   return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 }
 
+// ---------- 微信支付 ----------
+// 未支付订单保留时长：超时自动关闭并释放名额/库存
+const PAY_EXPIRE_MS = 15 * 60 * 1000;
+
+// 商户订单号（≤32 位，全局唯一）：FEB + base36 时间戳 + 8 位随机
+function genOutTradeNo() {
+  return ('FEB' + Date.now().toString(36) + crypto.randomBytes(5).toString('hex')).slice(0, 32).toUpperCase();
+}
+
+// 商户退款单号（≤32 位）
+function genOutRefundNo(bookingId) {
+  return ('R' + bookingId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) + Date.now().toString(36) + crypto.randomBytes(3).toString('hex')).slice(0, 32).toUpperCase();
+}
+
+// 订单金额（元）→ 分（整数，回调与下单统一用分）
+function priceToFen(price) {
+  return Math.round(Number(price) * 100);
+}
+
+// 记录支付事件流水（幂等由 payment_events 唯一键 + 事件查重兜底）
+function recordPayEvent(state, ev) {
+  if (!Array.isArray(state.paymentEvents)) state.paymentEvents = [];
+  const key = (e) => [e.eventType, e.transactionId || '', e.outRefundNo || ''].join('|');
+  if (state.paymentEvents.some((e) => key(e) === key(ev))) return false;
+  state.paymentEvents.push(Object.assign({ createdAt: Date.now() }, ev));
+  return true;
+}
+
+// 释放订单占用的时段名额与套餐库存（超时关闭 / 取消共用）
+function releaseBookingQuota(state, booking) {
+  const banner = state.banners.find((b) => Array.isArray(b.slots) && b.slots.some((s) => s.id === booking.slotId));
+  const slot = banner && banner.slots.find((s) => s.id === booking.slotId);
+  if (slot && slot.booked > 0) slot.booked -= 1;
+  if (banner && booking.packageId) {
+    const pkg = (banner.packages || []).find((p) => p.id === booking.packageId);
+    if (pkg && pkg.sold > 0) pkg.sold -= 1;
+  }
+}
+
+// 关闭未支付订单：核销码作废 + 释放名额 + canceled 标记（不产生退款记录，因为未收款）
+function closeUnpaidBooking(state, booking, reason) {
+  const now = Date.now();
+  booking.canceled = true;
+  booking.canceledAt = now;
+  booking.payStatus = 'unpaid';
+  booking.qrPayload = '';
+  booking.qrVoidedAt = now;
+  booking.closeReason = reason || 'PAY_TIMEOUT';
+  releaseBookingQuota(state, booking);
+}
+
+// 未支付超时扫描：pay_expire_at 已过且未支付 → 主动查微信（防止"已支付但通知延迟"误关单）→ 未支付则关闭
+async function sweepPayTimeout(state) {
+  const now = Date.now();
+  const expired = state.bookings.filter(
+    (b) => b.payStatus === 'unpaid' && !b.canceled && !b.refunded && b.payExpireAt && now >= b.payExpireAt
+  );
+  if (!expired.length) return;
+  for (const bk of expired) {
+    let paidOnWechat = false;
+    if (wxpay.enabled() && bk.outTradeNo) {
+      const q = await wxpay.queryOrder(bk.outTradeNo);
+      if (!q.error && q.data.tradeState === 'SUCCESS' && Number(q.data.amountTotal) === priceToFen(bk.price)) {
+        bk.payStatus = 'paid';
+        bk.payAt = now;
+        bk.transactionId = q.data.transactionId || bk.transactionId || '';
+        recordPayEvent(state, { outTradeNo: bk.outTradeNo, transactionId: bk.transactionId, outRefundNo: '', eventType: 'QUERY_SUCCESS', payload: q.data });
+        paidOnWechat = true;
+      }
+    }
+    if (!paidOnWechat) closeUnpaidBooking(state, bk, 'PAY_TIMEOUT');
+  }
+  await saveDb(state);
+}
+
+
 // 8 位数字 UID：由数据库独立序列表原子分配（10000000 起），不扫描用户表、不需要遍历取最大值。
 async function nextUid() {
   if (db.enabled) return db.allocateUid();
@@ -281,6 +358,8 @@ function ensureBannerShape(banner) {
   // 预约开放窗口：毫秒时间戳，0 表示不限制（历史活动默认不限制）
   banner.startAt = Number(banner.startAt) || 0;
   banner.endAt = Number(banner.endAt) || 0;
+  // 活动级支付开关：仅在该开关开启且系统已配置微信支付时才要求真实支付
+  banner.payRequired = !!banner.payRequired;
   if (!Array.isArray(banner.regions)) banner.regions = [];
   if (!Array.isArray(banner.slots)) banner.slots = [];
   if (!Array.isArray(banner.packages)) banner.packages = [];
@@ -689,6 +768,7 @@ async function addBanner(payload) {
     active: true,
     startAt: 0,
     endAt: 0,
+    payRequired: false,
     regions: [],
     slots: [],
     packages: [],
@@ -706,6 +786,13 @@ async function updateBanner(id, patch) {
   if (typeof patch.title === 'string') banner.title = patch.title.trim();
   if (typeof patch.image === 'string' && patch.image) banner.image = normalizeImageField(patch.image, 'banner');
   if (typeof patch.active === 'boolean') banner.active = patch.active;
+  // 活动级支付开关：仅在系统已配置微信支付时才允许开启
+  if (typeof patch.payRequired === 'boolean') {
+    if (patch.payRequired && !wxpay.enabled()) {
+      return { data: null, error: { code: 'PAY_NOT_CONFIGURED', message: '微信支付未配置，无法开启活动支付' } };
+    }
+    banner.payRequired = patch.payRequired;
+  }
   const windowError = applyWindowPatch(banner, patch);
   if (windowError) return windowError;
   const res = await saveDb(state);
@@ -1072,6 +1159,23 @@ async function createBooking(payload) {
     refundAmount: 0,
     createdAt: Date.now(),
   };
+  // 支付状态机：需要支付的活动 → unpaid（15 分钟内完成支付）；免费活动/未启用支付 → 直接 paid（保持历史流程）
+  if (hit.banner.payRequired && wxpay.enabled()) {
+    booking.payStatus = 'unpaid';
+    booking.outTradeNo = genOutTradeNo();
+    booking.payExpireAt = booking.createdAt + PAY_EXPIRE_MS;
+    booking.transactionId = '';
+    booking.refundId = '';
+    booking.outRefundNo = '';
+    booking.refundPending = false;
+  } else {
+    booking.payStatus = 'paid';
+    booking.outTradeNo = '';
+    booking.transactionId = '';
+    booking.refundId = '';
+    booking.outRefundNo = '';
+    booking.refundPending = false;
+  }
   state.bookings.push(booking);
   const res = await saveDb(state);
   if (res.error) {
@@ -1160,11 +1264,27 @@ function decorateBooking(booking) {
   else if (booking.refunded) displayStatus = 'canceled';
   const phase = checkInPhase(booking.date, booking.timeLabel);
   const expired = displayStatus === 'booked' && phase === 'expired';
-  return Object.assign({}, booking, { displayStatus, expired, checkInPhase: phase });
+  // 支付展示字段：canPay=未支付且未超时（前端显示「去支付」），payExpired=未支付且已超时（即将被关闭）
+  const payStatus = booking.payStatus === 'unpaid' ? 'unpaid' : 'paid';
+  const payExpired = payStatus === 'unpaid' && !booking.canceled && !!booking.payExpireAt && Date.now() >= booking.payExpireAt;
+  const canPay = payStatus === 'unpaid' && !booking.canceled && !booking.refunded && !payExpired;
+  const payRemainingMs = canPay && booking.payExpireAt ? Math.max(0, booking.payExpireAt - Date.now()) : 0;
+  return Object.assign({}, booking, {
+    displayStatus,
+    expired,
+    checkInPhase: phase,
+    payStatus,
+    payExpired,
+    canPay,
+    payRemainingMs,
+    payExpireAtText: booking.payExpireAt ? formatTime(booking.payExpireAt) : '',
+    payAtText: booking.payAt ? formatTime(booking.payAt) : '',
+  });
 }
 
 async function getBookingsByUser(uid) {
   const state = await loadDb();
+  await sweepPayTimeout(state);
   const key = Number(uid);
   const list = state.bookings
     .filter((b) => Number(b.uid) === key)
@@ -1175,6 +1295,7 @@ async function getBookingsByUser(uid) {
 
 async function getAllBookings() {
   const state = await loadDb();
+  await sweepPayTimeout(state);
   const list = state.bookings
     .map(decorateBooking)
     .sort((a, b) => b.createdAt - a.createdAt);
@@ -1184,6 +1305,7 @@ async function getAllBookings() {
 // 管理端订单搜索：按姓名或身份证号（支持部分匹配）跨活动查找，最多返回 50 条
 async function searchBookings(keyword) {
   const state = await loadDb();
+  await sweepPayTimeout(state);
   const kw = String(keyword || '').trim().toLowerCase();
   if (!kw) return { data: [], error: null };
   const list = state.bookings
@@ -1198,6 +1320,7 @@ async function searchBookings(keyword) {
 }
 
 // 用户自助取消预约：仅开始前 24 小时以上允许，取消即全额退款；其他情况一律不可自助取消/退款，只走管理员后台退款
+// 退款规则按支付状态分支：微信支付的订单走原路退款；免费活动订单保持原流程（直接作废）
 // 效果：全额退款 + 核销码作废 + 释放预约名额与预约资格（同一身份可再次预约该时段）
 async function cancelBooking(id, uid) {
   const state = await loadDb();
@@ -1225,25 +1348,59 @@ async function cancelBooking(id, uid) {
   }
 
   const now = Date.now();
+  // 微信支付的已支付订单：发起原路退款；退款受理后视为已退款（受理中先标记 refundPending，通知/查询确认后置 refunded）
+  if (booking.payStatus === 'paid' && booking.transactionId) {
+    if (!wxpay.enabled()) {
+      return { data: null, error: { code: 'PAY_NOT_CONFIGURED', message: '微信支付未配置，无法原路退款，请联系管理员' } };
+    }
+    const outRefundNo = genOutRefundNo(booking.id);
+    const r = await wxpay.refund({
+      outTradeNo: booking.outTradeNo,
+      outRefundNo,
+      refundFen: priceToFen(booking.price),
+      totalFen: priceToFen(booking.price),
+      reason: '用户取消预约',
+    });
+    if (r.error) {
+      return { data: null, error: { code: 'REFUND_FAIL', message: '微信退款发起失败：' + r.error.message } };
+    }
+    booking.outRefundNo = r.data.outRefundNo || outRefundNo;
+    booking.refundId = r.data.refundId || '';
+    if (r.data.refundStatus === 'SUCCESS') {
+      booking.refunded = true;
+      booking.refundAmount = booking.price;
+      booking.refundedAt = now;
+      booking.refundBy = 'user';
+      booking.refundPending = false;
+      recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId: booking.transactionId, outRefundNo: booking.outRefundNo, eventType: 'REFUND_SUCCESS', payload: r.data });
+    } else {
+      // PROCESSING：等待微信退款异步通知或查询确认
+      booking.refundPending = true;
+      recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId: booking.transactionId, outRefundNo: booking.outRefundNo, eventType: 'REFUND_ACCEPTED', payload: r.data });
+    }
+    booking.canceled = true;
+    booking.canceledAt = now;
+    booking.qrPayload = '';
+    booking.qrVoidedAt = now;
+    releaseBookingQuota(state, booking);
+    const res = await saveDb(state);
+    return res.error ? res : { data: decorateBooking(booking), error: null };
+  }
+
   booking.canceled = true;
   booking.canceledAt = now;
-  // 全额原路退回（演示环境模拟到账）
-  booking.refunded = true;
-  booking.refundAmount = booking.price;
-  booking.refundedAt = now;
-  booking.refundBy = 'user';
+  // 全额原路退回（免费/演示订单无真实资金流，直接作废并释放）
+  if (booking.payStatus !== 'unpaid') {
+    booking.refunded = true;
+    booking.refundAmount = booking.price;
+    booking.refundedAt = now;
+    booking.refundBy = 'user';
+  }
   // 核销码作废：清空 payload；历史流传的旧扫码也会被 canceled 拦截
   booking.qrPayload = '';
   booking.qrVoidedAt = now;
   // 释放名额：对应时段 booked 计数回退（人数名额，所有套餐共用）
-  const banner = state.banners.find((b) => Array.isArray(b.slots) && b.slots.some((s) => s.id === booking.slotId));
-  const slot = banner && banner.slots.find((s) => s.id === booking.slotId);
-  if (slot && slot.booked > 0) slot.booked -= 1;
-  // 释放套餐库存：按预约时记录的套餐快照回退（套餐库存独立）
-  if (banner && booking.packageId) {
-    const pkg = (banner.packages || []).find((p) => p.id === booking.packageId);
-    if (pkg && pkg.sold > 0) pkg.sold -= 1;
-  }
+  releaseBookingQuota(state, booking);
 
   const res = await saveDb(state);
   return res.error ? res : { data: decorateBooking(booking), error: null };
@@ -1262,6 +1419,10 @@ async function checkInBooking(id) {
   }
   if (booking.refunded && booking.status === 'booked') {
     return { data: null, error: { code: 'REFUNDED', message: '该预约已退款，无法核销' } };
+  }
+  // 未支付订单不得核销（免费活动订单 payStatus 恒为 paid，不受影响）
+  if (booking.payStatus === 'unpaid') {
+    return { data: null, error: { code: 'CHECKIN_UNPAID', message: '该预约尚未支付，无法核销' } };
   }
   // 核销时间窗：以订单自身的预约日期与时间段为准，提前 / 超时均不予通过
   const phase = checkInPhase(booking.date, booking.timeLabel);
@@ -1310,30 +1471,207 @@ async function checkInByCode(code) {
   return checkInBooking(booking.id);
 }
 
-// 管理员手工退款：全额原路退回并作废核销码（仅未核销且未退款的在约订单可退，含已过期订单）
+// 管理员手工退款：全额原路退回并作废核销码
+// 分支：微信支付订单（有 transactionId）→ 微信原路退款；免费/演示订单 → 直接置退款标记
+// 已取消但已支付的订单（如超时关闭后微信通知才到）也可退款，避免用户付款却失去名额
 async function adminRefundBooking(id) {
   const state = await loadDb();
+  await sweepPayTimeout(state);
   const booking = state.bookings.find((b) => b.id === id);
   if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
-  if (booking.canceled) {
-    return { data: null, error: { code: 'ALREADY_CANCELED', message: '该预约已取消，无需重复退款' } };
-  }
-  if (booking.status === 'checked') {
-    return { data: null, error: { code: 'ALREADY_CHECKED', message: '该预约已核销入场，无法退款' } };
-  }
   if (booking.refunded) {
     return { data: null, error: { code: 'ALREADY_REFUNDED', message: '该预约已退款，请勿重复操作' } };
   }
+  if (booking.status === 'checked' && !booking.canceled) {
+    return { data: null, error: { code: 'ALREADY_CHECKED', message: '该预约已核销入场，无法退款' } };
+  }
   const now = Date.now();
-  booking.refunded = true;
-  booking.refundAmount = booking.price;
-  booking.refundedAt = now;
-  booking.refundBy = 'admin';
+  if (booking.payStatus === 'paid' && booking.transactionId) {
+    if (!wxpay.enabled()) {
+      return { data: null, error: { code: 'PAY_NOT_CONFIGURED', message: '微信支付未配置，无法原路退款' } };
+    }
+    const outRefundNo = genOutRefundNo(booking.id);
+    const r = await wxpay.refund({
+      outTradeNo: booking.outTradeNo,
+      outRefundNo,
+      refundFen: priceToFen(booking.price),
+      totalFen: priceToFen(booking.price),
+      reason: '管理员退款',
+    });
+    if (r.error) {
+      return { data: null, error: { code: 'REFUND_FAIL', message: '微信退款发起失败：' + r.error.message } };
+    }
+    booking.outRefundNo = r.data.outRefundNo || outRefundNo;
+    booking.refundId = r.data.refundId || '';
+    booking.refundBy = 'admin';
+    if (r.data.refundStatus === 'SUCCESS') {
+      booking.refunded = true;
+      booking.refundAmount = booking.price;
+      booking.refundedAt = now;
+      booking.refundPending = false;
+      recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId: booking.transactionId, outRefundNo: booking.outRefundNo, eventType: 'REFUND_SUCCESS', payload: r.data });
+    } else {
+      booking.refundPending = true;
+      recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId: booking.transactionId, outRefundNo: booking.outRefundNo, eventType: 'REFUND_ACCEPTED', payload: r.data });
+    }
+  } else {
+    // 未收款订单：无资金流，直接作废凭证（免费订单语义）
+    booking.refunded = true;
+    booking.refundAmount = booking.price;
+    booking.refundedAt = now;
+    booking.refundBy = 'admin';
+  }
   // 核销码作废：退款后凭证立即失效
   booking.qrPayload = '';
   booking.qrVoidedAt = now;
   const res = await saveDb(state);
   return res.error ? res : { data: decorateBooking(booking), error: null };
+}
+
+// ---------- 微信支付：下单 / 状态查询 / 通知处理 ----------
+// 发起支付：校验订单归属与状态后调 JSAPI 下单，返回 wx.requestPayment 参数
+// 金额由服务端按订单 price 快照换算为分，绝不信任前端
+async function createPayment(bookingId, uid) {
+  const state = await loadDb();
+  await sweepPayTimeout(state);
+  const booking = state.bookings.find((b) => b.id === bookingId);
+  if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
+  if (uid && Number(booking.uid) !== Number(uid)) {
+    return { data: null, error: { code: 'NO_PERMISSION', message: '只能支付本人的预约' } };
+  }
+  if (booking.canceled) return { data: null, error: { code: 'ORDER_CLOSED', message: '该预约已关闭，请重新预约' } };
+  if (booking.refunded) return { data: null, error: { code: 'ALREADY_REFUNDED', message: '该预约已退款' } };
+  if (booking.status === 'checked') return { data: null, error: { code: 'ALREADY_CHECKED', message: '该预约已核销，无需支付' } };
+  if (booking.payStatus === 'paid') {
+    return { data: null, error: { code: 'ALREADY_PAID', message: '该预约已支付，无需重复支付' } };
+  }
+  if (!wxpay.enabled()) {
+    return { data: null, error: { code: 'PAY_NOT_CONFIGURED', message: '微信支付未配置，暂时无法支付' } };
+  }
+  const user = state.users.find((u) => Number(u.uid) === Number(booking.uid));
+  if (!user || !user.openid) {
+    return { data: null, error: { code: 'NO_OPENID', message: '未获取到微信身份，请重新登录后再支付' } };
+  }
+  const r = await wxpay.prepayJsapi({
+    description: booking.activityTitle || '快闪活动预约',
+    outTradeNo: booking.outTradeNo,
+    totalFen: priceToFen(booking.price),
+    openid: user.openid,
+  });
+  if (r.error) return r;
+  // 同一次支付尝试的 prepay 结果无需落库（微信侧 2 小时有效），只确保商户单号已存在
+  const res = await saveDb(state);
+  if (res.error) return res;
+  return { data: { payment: r.data, outTradeNo: booking.outTradeNo, totalFen: priceToFen(booking.price) }, error: null };
+}
+
+// 支付结果查询（小程序轮询兜底）：本地未支付时主动查微信并同步状态
+async function getPayStatus(bookingId, uid) {
+  const state = await loadDb();
+  await sweepPayTimeout(state);
+  const booking = state.bookings.find((b) => b.id === bookingId);
+  if (!booking) return { data: null, error: { code: 'NOT_FOUND', message: '预约不存在' } };
+  if (uid && Number(booking.uid) !== Number(uid)) {
+    return { data: null, error: { code: 'NO_PERMISSION', message: '只能查询本人的预约' } };
+  }
+  // 未支付且微信可用 → 主动查单同步（支付成功以服务端查单/通知结果为准）
+  if (booking.payStatus === 'unpaid' && !booking.canceled && wxpay.enabled() && booking.outTradeNo) {
+    const q = await wxpay.queryOrder(booking.outTradeNo);
+    if (!q.error && q.data.tradeState === 'SUCCESS' && Number(q.data.amountTotal) === priceToFen(booking.price)) {
+      if (booking.payStatus !== 'paid') {
+        booking.payStatus = 'paid';
+        booking.payAt = Date.now();
+        booking.transactionId = q.data.transactionId || '';
+        recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId: booking.transactionId, outRefundNo: '', eventType: 'QUERY_SUCCESS', payload: q.data });
+        await saveDb(state);
+      }
+    } else if (!q.error && q.data.tradeState === 'CLOSED' && !booking.canceled) {
+      closeUnpaidBooking(state, booking, 'WECHAT_CLOSED');
+      await saveDb(state);
+    }
+  }
+  const d = decorateBooking(booking);
+  return { data: { id: d.id, payStatus: d.payStatus, payAt: d.payAt || 0, payAtText: d.payAtText, transactionId: d.transactionId || '', canPay: d.canPay, payExpired: d.payExpired, outTradeNo: d.outTradeNo || '' }, error: null };
+}
+
+// 支付成功通知处理（server.js 已完成验签与解密）：校验金额/单号 → 幂等落库
+async function processPayNotification(pay) {
+  const state = await loadDb();
+  const outTradeNo = String(pay.out_trade_no || '');
+  const transactionId = String(pay.transaction_id || '');
+  const tradeState = String(pay.trade_state || '').toUpperCase();
+  const booking = state.bookings.find((b) => b.outTradeNo === outTradeNo);
+  if (!booking) {
+    // 找不到订单：记录流水后返回成功，避免微信无限重试
+    recordPayEvent(state, { outTradeNo, transactionId, outRefundNo: '', eventType: 'NOTIFY_UNKNOWN', payload: pay });
+    await saveDb(state);
+    return { handled: false, reason: 'ORDER_NOT_FOUND' };
+  }
+  // 幂等：同一交易号已处理过直接返回成功
+  if (booking.payStatus === 'paid' && (booking.transactionId === transactionId || !transactionId)) {
+    recordPayEvent(state, { outTradeNo, transactionId, outRefundNo: '', eventType: 'NOTIFY_DUPLICATE', payload: pay });
+    await saveDb(state);
+    return { handled: true, duplicate: true };
+  }
+  // 金额校验：通知金额必须与订单金额一致，防止金额篡改
+  const notifyTotal = pay.amount && Number(pay.amount.total);
+  if (tradeState === 'SUCCESS' && Number.isFinite(notifyTotal) && notifyTotal !== priceToFen(booking.price)) {
+    recordPayEvent(state, { outTradeNo, transactionId, outRefundNo: '', eventType: 'NOTIFY_AMOUNT_MISMATCH', payload: pay });
+    await saveDb(state);
+    return { handled: false, reason: 'AMOUNT_MISMATCH' };
+  }
+  if (tradeState === 'SUCCESS') {
+    booking.payStatus = 'paid';
+    booking.payAt = Date.now();
+    booking.transactionId = transactionId;
+    recordPayEvent(state, { outTradeNo, transactionId, outRefundNo: '', eventType: 'NOTIFY_SUCCESS', payload: pay });
+    await saveDb(state);
+    return { handled: true, duplicate: false };
+  }
+  // 非成功状态（如 CLOSED / PAYERROR）：仅记录流水，订单状态由查单与超时扫描收敛
+  recordPayEvent(state, { outTradeNo, transactionId, outRefundNo: '', eventType: 'NOTIFY_' + (tradeState || 'OTHER'), payload: pay });
+  await saveDb(state);
+  return { handled: true, tradeState };
+}
+
+// 退款结果通知处理：退款成功后落退款标记（幂等）
+async function processRefundNotification(refund) {
+  const state = await loadDb();
+  const outRefundNo = String(refund.out_refund_no || '');
+  const transactionId = String(refund.transaction_id || '');
+  const refundStatus = String(refund.refund_status || refund.status || '').toUpperCase();
+  const booking = state.bookings.find((b) => b.outRefundNo === outRefundNo || (refund.out_trade_no && b.outTradeNo === refund.out_trade_no));
+  if (!booking) {
+    recordPayEvent(state, { outTradeNo: refund.out_trade_no || '', transactionId, outRefundNo, eventType: 'REFUND_NOTIFY_UNKNOWN', payload: refund });
+    await saveDb(state);
+    return { handled: false, reason: 'ORDER_NOT_FOUND' };
+  }
+  if (refundStatus === 'SUCCESS') {
+    if (booking.refunded) {
+      recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId, outRefundNo, eventType: 'REFUND_NOTIFY_DUPLICATE', payload: refund });
+      await saveDb(state);
+      return { handled: true, duplicate: true };
+    }
+    booking.refunded = true;
+    booking.refundAmount = booking.price;
+    booking.refundedAt = Date.now();
+    booking.refundId = String(refund.refund_id || booking.refundId || '');
+    booking.refundPending = false;
+    if (!booking.refundBy) booking.refundBy = 'wechat';
+    recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId, outRefundNo, eventType: 'REFUND_SUCCESS', payload: refund });
+    await saveDb(state);
+    return { handled: true, duplicate: false };
+  }
+  if (refundStatus === 'ABNORMAL') {
+    // 退款异常：回退 pending 标记，等待管理员在商户平台处理
+    booking.refundPending = false;
+    recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId, outRefundNo, eventType: 'REFUND_ABNORMAL', payload: refund });
+    await saveDb(state);
+    return { handled: true, refundStatus };
+  }
+  recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId, outRefundNo, eventType: 'REFUND_NOTIFY_' + (refundStatus || 'OTHER'), payload: refund });
+  await saveDb(state);
+  return { handled: true, refundStatus };
 }
 
 // ---------- 往期活动 ----------
@@ -1502,6 +1840,11 @@ module.exports = {
   checkInBooking,
   checkInByCode,
   adminRefundBooking,
+  createPayment,
+  getPayStatus,
+  processPayNotification,
+  processRefundNotification,
+  priceToFen,
   getPackages,
   addPackage,
   updatePackage,

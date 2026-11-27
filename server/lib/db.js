@@ -78,6 +78,8 @@ const SCHEMA = [
     active TINYINT(1) NOT NULL DEFAULT 1,
     start_at BIGINT NOT NULL DEFAULT 0,
     end_at BIGINT NOT NULL DEFAULT 0,
+    -- 是否需要微信支付：0=免费活动（订单直接视为已支付，保持历史流程）
+    pay_required TINYINT(1) NOT NULL DEFAULT 0,
     regions JSON NULL,
     slots JSON NULL,
     packages JSON NULL,
@@ -109,7 +111,27 @@ const SCHEMA = [
     canceled TINYINT(1) NOT NULL DEFAULT 0,
     canceled_at BIGINT NULL,
     refunded_at BIGINT NULL,
-    qr_voided_at BIGINT NULL
+    qr_voided_at BIGINT NULL,
+    -- 微信支付（APIv3）：pay_status unpaid=待支付 paid=已支付；历史数据迁移时回填为 paid
+    pay_status VARCHAR(20) NOT NULL DEFAULT 'paid',
+    out_trade_no VARCHAR(32) NULL UNIQUE,
+    transaction_id VARCHAR(64) NULL,
+    pay_at BIGINT NULL,
+    pay_expire_at BIGINT NULL,
+    refund_id VARCHAR(64) NULL,
+    out_refund_no VARCHAR(32) NULL,
+    refund_pending TINYINT(1) NOT NULL DEFAULT 0
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS payment_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    out_trade_no VARCHAR(32) NOT NULL DEFAULT '',
+    transaction_id VARCHAR(64) NOT NULL DEFAULT '',
+    out_refund_no VARCHAR(32) NOT NULL DEFAULT '',
+    event_type VARCHAR(30) NOT NULL DEFAULT '',
+    payload JSON NULL,
+    created_at BIGINT NOT NULL,
+    -- 幂等约束：同一交易号 + 事件类型只处理一次（退款事件再加退款单号维度）
+    UNIQUE KEY uk_pay_event (event_type, transaction_id, out_refund_no)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS past_events (
     id VARCHAR(191) NOT NULL PRIMARY KEY,
@@ -137,6 +159,7 @@ async function ensureBusinessColumns() {
         ['notice', 'JSON NULL AFTER packages'],
         ['start_at', 'BIGINT NOT NULL DEFAULT 0 AFTER active'],
         ['end_at', 'BIGINT NOT NULL DEFAULT 0 AFTER start_at'],
+        ['pay_required', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER end_at'],
       ],
     },
     {
@@ -146,6 +169,15 @@ async function ensureBusinessColumns() {
         ['package_name', "VARCHAR(255) NOT NULL DEFAULT '' AFTER package_id"],
         ['checkin_code', 'VARCHAR(20) NULL UNIQUE AFTER package_name'],
         ['refund_by', 'VARCHAR(20) NULL AFTER refunded_at'],
+        // 微信支付字段；历史订单回填 paid（免费/演示语义），保持取消/退款/核销行为不变
+        ['pay_status', "VARCHAR(20) NOT NULL DEFAULT 'paid' AFTER qr_voided_at"],
+        ['out_trade_no', 'VARCHAR(32) NULL UNIQUE AFTER pay_status'],
+        ['transaction_id', 'VARCHAR(64) NULL AFTER out_trade_no'],
+        ['pay_at', 'BIGINT NULL AFTER transaction_id'],
+        ['pay_expire_at', 'BIGINT NULL AFTER pay_at'],
+        ['refund_id', 'VARCHAR(64) NULL AFTER pay_expire_at'],
+        ['out_refund_no', 'VARCHAR(32) NULL AFTER refund_id'],
+        ['refund_pending', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER out_refund_no'],
       ],
     },
   ];
@@ -159,6 +191,11 @@ async function ensureBusinessColumns() {
       if (!names.has(name)) {
         await pool.query('ALTER TABLE `' + table + '` ADD COLUMN `' + name + '` ' + def);
         console.log('[mysql] ' + table + ' 表已补充 ' + name + ' 列');
+        // 历史订单一次性回填为已支付语义（免费/演示流程产生的订单）
+        if (table === 'bookings' && name === 'pay_status') {
+          await pool.query("UPDATE bookings SET pay_status = 'paid'");
+          console.log('[mysql] bookings 历史订单 pay_status 已回填为 paid');
+        }
       }
     }
   }
@@ -351,14 +388,18 @@ async function loadState() {
       'SELECT uid, openid, nickname, avatar, is_admin, created_at FROM users'
     );
     const [bannerRows] = await conn.execute(
-      'SELECT id, image, title, active, start_at, end_at, regions, slots, packages, notice FROM banners'
+      'SELECT id, image, title, active, start_at, end_at, pay_required, regions, slots, packages, notice FROM banners'
     );
     const [bookingRows] = await conn.execute(
       `SELECT id, uid, name, id_number, activity_id, activity_title,
               region_id, region_name, slot_id, package_id, package_name, checkin_code, date, time_label, price,
               status, qr_payload, refunded, refund_amount, created_at,
-              checked_at, canceled, canceled_at, refunded_at, refund_by, qr_voided_at
+              checked_at, canceled, canceled_at, refunded_at, refund_by, qr_voided_at,
+              pay_status, out_trade_no, transaction_id, pay_at, pay_expire_at, refund_id, out_refund_no, refund_pending
        FROM bookings`
+    );
+    const [payEventRows] = await conn.execute(
+      'SELECT out_trade_no, transaction_id, out_refund_no, event_type, payload, created_at FROM payment_events ORDER BY id ASC'
     );
     const [pastRows] = await conn.execute(
       'SELECT id, image, name, start_date, end_date FROM past_events'
@@ -388,6 +429,7 @@ async function loadState() {
         active: !!b.active,
         startAt: num(b.start_at),
         endAt: num(b.end_at),
+        payRequired: !!b.pay_required,
         regions: parseJson(b.regions, []),
         slots: parseJson(b.slots, []),
         packages: parseJson(b.packages, []),
@@ -422,12 +464,26 @@ async function loadState() {
         refundAmount: num(b.refund_amount),
         refundBy: b.refund_by || '',
         createdAt: num(b.created_at),
+        payStatus: b.pay_status === 'unpaid' ? 'unpaid' : 'paid',
+        outTradeNo: b.out_trade_no || '',
+        transactionId: b.transaction_id || '',
+        refundId: b.refund_id || '',
+        outRefundNo: b.out_refund_no || '',
+        refundPending: !!b.refund_pending,
       })),
       addresses: addrRows.map((a) => ({
         id: a.id,
         name: a.name,
         phone: a.phone,
         detail: a.detail || '',
+      })),
+      paymentEvents: payEventRows.map((e) => ({
+        outTradeNo: e.out_trade_no || '',
+        transactionId: e.transaction_id || '',
+        outRefundNo: e.out_refund_no || '',
+        eventType: e.event_type || '',
+        payload: parseJson(e.payload, null),
+        createdAt: num(e.created_at),
       })),
     };
 
@@ -439,6 +495,8 @@ async function loadState() {
       if (row.canceled_at !== null) b.canceledAt = num(row.canceled_at);
       if (row.refunded_at !== null) b.refundedAt = num(row.refunded_at);
       if (row.qr_voided_at !== null) b.qrVoidedAt = num(row.qr_voided_at);
+      if (row.pay_at !== null) b.payAt = num(row.pay_at);
+      if (row.pay_expire_at !== null) b.payExpireAt = num(row.pay_expire_at);
     });
     userRows.forEach((row, i) => {
       if (row.openid) state.users[i].openid = row.openid;
@@ -471,6 +529,7 @@ async function saveState(state) {
     await conn.execute('DELETE FROM addresses');
     await conn.execute('DELETE FROM users');
     await conn.execute('DELETE FROM meta');
+    await conn.execute('DELETE FROM payment_events');
 
     if (state.meta) {
       await conn.execute(
@@ -498,9 +557,9 @@ async function saveState(state) {
     }
     for (const b of state.banners || []) {
       await conn.execute(
-        `INSERT INTO banners (id, image, title, active, start_at, end_at, regions, slots, packages, notice)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, num(b.startAt), num(b.endAt), json(b.regions), json(b.slots), json(b.packages), b.notice ? JSON.stringify(b.notice) : null]
+        `INSERT INTO banners (id, image, title, active, start_at, end_at, pay_required, regions, slots, packages, notice)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [b.id, b.image || '', b.title || '', b.active ? 1 : 0, num(b.startAt), num(b.endAt), b.payRequired ? 1 : 0, json(b.regions), json(b.slots), json(b.packages), b.notice ? JSON.stringify(b.notice) : null]
       );
     }
     for (const b of state.bookings || []) {
@@ -509,8 +568,9 @@ async function saveState(state) {
            id, uid, name, id_number, activity_id, activity_title,
            region_id, region_name, slot_id, package_id, package_name, checkin_code, date, time_label, price,
            status, qr_payload, refunded, refund_amount, refund_by, created_at,
-           checked_at, canceled, canceled_at, refunded_at, qr_voided_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           checked_at, canceled, canceled_at, refunded_at, qr_voided_at,
+           pay_status, out_trade_no, transaction_id, pay_at, pay_expire_at, refund_id, out_refund_no, refund_pending
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           b.id,
           b.uid ? Number(b.uid) : 0,
@@ -538,7 +598,24 @@ async function saveState(state) {
           b.canceledAt === undefined ? null : num(b.canceledAt),
           b.refundedAt === undefined ? null : num(b.refundedAt),
           b.qrVoidedAt === undefined ? null : num(b.qrVoidedAt),
+          b.payStatus === 'unpaid' ? 'unpaid' : 'paid',
+          b.outTradeNo || null,
+          b.transactionId || null,
+          b.payAt === undefined ? null : num(b.payAt),
+          b.payExpireAt === undefined ? null : num(b.payExpireAt),
+          b.refundId || null,
+          b.outRefundNo || null,
+          b.refundPending ? 1 : 0,
         ]
+      );
+    }
+    // 支付事件流水：只保留最近 1000 条，避免无限增长；幂等同时由订单 pay_status 兜底
+    const payEvents = (state.paymentEvents || []).slice(-1000);
+    for (const e of payEvents) {
+      await conn.execute(
+        `INSERT INTO payment_events (out_trade_no, transaction_id, out_refund_no, event_type, payload, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [e.outTradeNo || '', e.transactionId || '', e.outRefundNo || '', e.eventType || '', e.payload ? JSON.stringify(e.payload) : null, num(e.createdAt)]
       );
     }
     for (const p of state.pastEvents || []) {

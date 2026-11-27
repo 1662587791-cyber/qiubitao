@@ -27,10 +27,24 @@ CREATE TABLE IF NOT EXISTS banners (
   -- 预约开放窗口（毫秒时间戳，0 表示不限制）；由 db.js 自动兼容老库补列
   start_at BIGINT NOT NULL DEFAULT 0,
   end_at BIGINT NOT NULL DEFAULT 0,
+  -- 是否需要微信支付：0=免费活动（订单直接视为已支付，保持历史流程）
+  pay_required TINYINT(1) NOT NULL DEFAULT 0,
   regions JSON NULL,
   slots JSON NULL,
   packages JSON NULL,
   notice JSON NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 支付事件流水（幂等 + 对账）：同一 transaction_id + 事件类型只处理一次
+CREATE TABLE IF NOT EXISTS payment_events (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  out_trade_no VARCHAR(32) NOT NULL DEFAULT '',
+  transaction_id VARCHAR(64) NOT NULL DEFAULT '',
+  out_refund_no VARCHAR(32) NOT NULL DEFAULT '',
+  event_type VARCHAR(30) NOT NULL DEFAULT '',
+  payload JSON NULL,
+  created_at BIGINT NOT NULL,
+  UNIQUE KEY uk_pay_event (event_type, transaction_id, out_refund_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS bookings (
@@ -59,7 +73,16 @@ CREATE TABLE IF NOT EXISTS bookings (
   canceled TINYINT(1) NOT NULL DEFAULT 0,
   canceled_at BIGINT NULL,
   refunded_at BIGINT NULL,
-  qr_voided_at BIGINT NULL
+  qr_voided_at BIGINT NULL,
+  -- 微信支付（APIv3）：pay_status unpaid=待支付 paid=已支付；历史数据迁移时回填为 paid
+  pay_status VARCHAR(20) NOT NULL DEFAULT 'paid',
+  out_trade_no VARCHAR(32) NULL UNIQUE,
+  transaction_id VARCHAR(64) NULL,
+  pay_at BIGINT NULL,
+  pay_expire_at BIGINT NULL,
+  refund_id VARCHAR(64) NULL,
+  out_refund_no VARCHAR(32) NULL,
+  refund_pending TINYINT(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS past_events (

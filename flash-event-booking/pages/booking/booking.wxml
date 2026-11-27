@@ -118,6 +118,7 @@
         <view class="pay-row pay-total"><text class="pay-key">金额</text><text class="pay-val pay-price">¥{{selectedPackage.price}}</text></view>
       </view>
       <button class="btn-primary pay-confirm" disabled="{{paying}}" bindtap="onPayConfirm">{{paying ? '支付中…' : '微信支付'}}</button>
+      <text class="pay-tip">需支付的活动请在 15 分钟内完成支付，超时订单将自动关闭并释放名额</text>
     </view>
   </view>
 

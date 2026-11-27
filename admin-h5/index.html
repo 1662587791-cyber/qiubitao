@@ -653,13 +653,17 @@ function benchSearchCardHtml() {
 function benchOrderRows(list) {
   const rows = (list || []).map((bk) => {
     const canRefund = bk.displayStatus === 'booked' && !bk.refunded;
-    const canCheck = canRefund && bk.checkInPhase === 'open';
+    const canCheck = canRefund && bk.checkInPhase === 'open' && bk.payStatus === 'paid';
+    // 支付状态文案：unpaid/paid/退款处理中 + 微信交易号（便于对账）
+    const payText = bk.payStatus === 'unpaid'
+      ? (bk.canceled ? '未支付（订单已关闭）' : bk.payExpired ? '未支付（已超时）' : '未支付（15 分钟内有效）')
+      : (bk.transactionId ? '微信支付已支付' : '免费/无需支付');
     const refundText = bk.refunded
-      ? '<span class="bk-row refund">' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount + '</span>'
+      ? '<span class="bk-row refund">' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount + (bk.refundPending ? '（处理中）' : '') + '</span>'
       : '';
-    // 未到时段或已超时不展示核销入口，只保留管理员退款入口
+    // 未到时段、已超时或未支付不展示核销入口，只保留管理员退款入口
     const phaseTip = canRefund && !canCheck
-      ? '<span class="bk-row">未到预约时间段或已超时，核销不予通过</span>' : '';
+      ? '<span class="bk-row">' + (bk.payStatus === 'unpaid' ? '订单未支付，不可核销' : '未到预约时间段或已超时，核销不予通过') + '</span>' : '';
     const actions = (canCheck ? '<button class="btn btn-primary btn-sm" onclick="benchCheckIn(\'' + bk.id + '\')">核销</button>' : '') +
       (canRefund ? '<button class="btn btn-danger btn-sm" onclick="benchRefund(\'' + bk.id + '\')">退款</button>' : '') +
       refundText + phaseTip;
@@ -671,6 +675,7 @@ function benchOrderRows(list) {
     '<span class="bk-row">地区：' + esc(bk.regionName) + ' · 时间：' + esc(bk.date) + ' ' + esc(bk.timeLabel) + '</span>' +
     (bk.packageName ? '<span class="bk-row">套餐：' + esc(bk.packageName) + '</span>' : '') +
     '<span class="bk-row">金额：¥' + bk.price + '</span>' +
+    '<span class="bk-row">支付：' + esc(payText) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款处理中' : '') + '</span>' +
     (bk.checkinCode ? '<span class="bk-row">核销码：' + esc(bk.checkinCode) + '</span>' : '') +
     '</div>' +
     (actions ? '<div class="bk-actions">' + actions + '</div>' : '') +
@@ -724,7 +729,7 @@ function benchCheckIn(id) {
 }
 
 function benchRefund(id) {
-  if (!confirm('确认对该订单全额退款吗？退款后核销码立即作废。')) return;
+  if (!confirm('确认对该订单全额退款吗？微信支付订单将原路退回，退款后核销码立即作废。')) return;
   api('POST', '/api/bookings/' + id + '/refund').then(() => {
     toast('退款成功', true);
     searchBenchOrders();
@@ -791,12 +796,15 @@ function actDetailBody() {
     '<span class="bk-row">地区：' + esc(bk.regionName) + ' · 时间：' + esc(bk.date) + ' ' + esc(bk.timeLabel) + '</span>' +
     (bk.packageName ? '<span class="bk-row">套餐：' + esc(bk.packageName) + '</span>' : '') +
     '<span class="bk-row">金额：¥' + bk.price + (bk.refunded ? ' · ' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount : '') + '</span>' +
+    '<span class="bk-row">支付：' + esc(bk.payStatus === 'unpaid'
+      ? (bk.canceled ? '未支付（订单已关闭）' : bk.payExpired ? '未支付（已超时）' : '未支付（15 分钟内有效）')
+      : (bk.transactionId ? '微信支付已支付' : '免费/无需支付')) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款处理中' : '') + '</span>' +
     (bk.checkInPhase === 'upcoming' ? '<span class="bk-row">未到预约时间段，暂不可核销</span>' : '') +
     (bk.checkInPhase === 'expired' ? '<span class="bk-row">预约时间段已结束，超时核销不予通过，未核销订单请由管理员手动退款</span>' : '') +
     '</div>' +
     (bk.displayStatus === 'booked'
       ? '<div style="margin-top:12px;display:flex;gap:10px">' +
-        (bk.checkInPhase === 'open' ? '<button class="btn btn-ghost btn-sm" onclick="doCheckIn(\'' + bk.id + '\')">核销</button>' : '') +
+        (bk.checkInPhase === 'open' && bk.payStatus === 'paid' ? '<button class="btn btn-ghost btn-sm" onclick="doCheckIn(\'' + bk.id + '\')">核销</button>' : '') +
         '<button class="btn btn-danger btn-sm" onclick="doRefund(\'' + bk.id + '\')">手动退款</button></div>'
       : '') +
     '</div>'
@@ -966,11 +974,14 @@ function cfgTabHtml(b) {
     '<div class="cell del-wrap"><span>' + esc(r.name) + '</span><span class="del" onclick="removeRegion(\'' + r.id + '\')">×</span></div>'
   ).join('');
   const selCount = Object.keys(cfg.selected).length + ((cfg.custom || '').trim() ? 1 : 0);
-  return '<div class="card"><div class="card-title">预约开放时间</div>' +
-    '<div class="form-item"><span class="form-label">开启时间（留空表示立即开放）</span><input type="datetime-local" value="' + esc(cfg.startAt || '') + '" onchange="state.cfg.startAt=this.value"></div>' +
+  return '<div class="card"><div class="card-title">预约开放时间</div>' +    '<div class="form-item"><span class="form-label">开启时间（留空表示立即开放）</span><input type="datetime-local" value="' + esc(cfg.startAt || '') + '" onchange="state.cfg.startAt=this.value"></div>' +
     '<div class="form-item"><span class="form-label">结束时间（留空表示不设截止）</span><input type="datetime-local" value="' + esc(cfg.endAt || '') + '" onchange="state.cfg.endAt=this.value"></div>' +
     '<button class="btn btn-primary" style="width:100%" onclick="saveBookingWindow()">保存开放时间</button>' +
     '<div class="sub" style="margin-top:8px">' + esc(bookingWindowText(b)) + '</div></div>' +
+    '<div class="card"><div class="card-title">支付设置</div>' +
+    '<label style="display:flex;align-items:flex-start;gap:8px;line-height:1.5"><input type="checkbox" style="margin-top:3px" ' + (b.payRequired ? 'checked' : '') + ' onchange="setPayRequired(this.checked)">' +
+    '<span>该活动需要微信支付（用户预约后须在 15 分钟内完成支付，超时订单自动关闭并释放名额；关闭后活动恢复免费预约）</span></label>' +
+    '<div class="sub" style="margin-top:6px">需先在服务器配置微信支付参数，否则无法开启</div></div>' +
     '<div class="card"><div class="card-title">本活动地区</div>' +
     '<div class="grid2">' + (regionCells || '<span class="sub">暂无地区，请先添加</span>') + '</div>' +
     '<div style="display:flex;gap:10px"><input type="text" id="newRegion" placeholder="新增地区名称"><button class="btn btn-primary btn-sm" style="flex-shrink:0;width:110px" onclick="addRegion()">添加</button></div></div>' +
@@ -1223,6 +1234,13 @@ function applyIntervalPreset() {
 }
 
 // ---------- 直接保存：点按钮即写入数据库 ----------
+// 切换活动支付开关：开启后用户预约需在 15 分钟内完成微信支付
+function setPayRequired(required) {
+  api('PUT', '/api/banners/' + state.bannerId, { payRequired: !!required }).then(() => {
+    toast(required ? '已开启微信支付（预约后须 15 分钟内支付）' : '已关闭活动支付，恢复免费预约', true);
+    reloadActConfig();
+  }).catch(() => { reloadActConfig(); });
+}
 function addRegion() {
   const el = document.getElementById('newRegion');
   const name = (el.value || '').trim();
@@ -1242,8 +1260,7 @@ function removeRegion(id) {
   }).catch(() => {});
 }
 // 保存活动预约开放窗口：空值表示不限制；服务端再校验格式与先后关系
-function saveBookingWindow() {
-  const cfg = state.cfg;
+function saveBookingWindow() {  const cfg = state.cfg;
   api('PUT', '/api/banners/' + state.bannerId, {
     startAt: cfg.startAt || '',
     endAt: cfg.endAt || '',
@@ -1339,8 +1356,9 @@ function doCheckIn(id) {
   }).catch(() => {});
 }
 // 管理员后台手动退款：已在订单搜索弹窗与活动详情页提供入口
+// 微信支付订单将原路退回；免费/演示订单仅作废凭证
 function doRefund(id) {
-  if (!confirm('确认对该订单全额退款吗？退款后核销码立即作废。')) return;
+  if (!confirm('确认对该订单全额退款吗？微信支付订单将原路退回，退款后核销码立即作废。')) return;
   api('POST', '/api/bookings/' + id + '/refund').then(() => {
     if (state.view === 'actDetail') {
       // 详情页内：仅更新缓存数据后局部重绘，避免整页骨架闪烁

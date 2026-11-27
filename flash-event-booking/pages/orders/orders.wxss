@@ -110,6 +110,23 @@
   color: #e08a3c;
 }
 
+/* 待支付提示与去支付按钮 */
+.booking-pay {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  color: #B44C7D;
+}
+
+.btn-pay {
+  background: #B44C7D;
+  color: #ffffff;
+}
+
+.btn-pay::after {
+  border: none;
+}
+
 /* 凭证 / 取消预约按钮行：单按钮占满，双按钮等分且尺寸完全一致 */
 .booking-actions {
   display: flex;
