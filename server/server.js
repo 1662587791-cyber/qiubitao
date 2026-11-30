@@ -312,6 +312,12 @@ async function handleApi(req, res, pathname, query) {
     return result.error ? fail(res, result.error) : ok(res, result.data);
   }
 
+  // 微信订单中心跳转用的订单详情（按商户订单号查询，服务端只返回脱敏字段）
+  if (pathname === '/api/bookings/by-trade-no' && method === 'GET') {
+    const result = await store.getBookingByOutTradeNo(query.get('out_trade_no'));
+    return result.error ? fail(res, result.error) : ok(res, result.data);
+  }
+
   // 预约
   if (pathname === '/api/bookings' && method === 'GET') {
     const uid = query.get('uid');

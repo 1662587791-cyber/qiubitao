@@ -16,6 +16,19 @@ const mockDb = {
 const dbPath = require.resolve('../lib/db');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: mockDb };
 const store = require('../lib/store');
+const crypto = require('crypto');
+const wxpay = require('../lib/wechatpay');
+// 测试用支付配置：仅让 enabled() 通过，本测试不发起真实下单/退款请求
+const { privateKey } = crypto.generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+wxpay._injectTestConfig({
+  mchid: '1900000001', appid: 'wxtestappid', serial_no: 'MCH_SERIAL',
+  api_v3_key: '0123456789abcdef0123456789abcdef',
+  private_key_path: 'test', notify_url: 'https://example.com/api/pay/notify',
+}, privateKey);
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -96,24 +109,24 @@ async function run() {
   assert(!r.error && r.data.status === 'booked', '开放窗口内应可预约');
   const bookingId = r.data.id;
 
-  // 提前 24 小时以上取消：自动退款
+  // 新订单统一待支付：可随时取消，且不产生退款
   r = await store.cancelBooking(bookingId, 10000001);
-  assert(!r.error && r.data.canceled && r.data.refunded && r.data.refundBy === 'user', '提前取消应自动退款');
+  assert(!r.error && r.data.canceled && !r.data.refunded, '未支付订单可随时取消且不自动退款');
 
-  // 不足 24 小时：禁止取消
+  // 已支付订单不足 24 小时：禁止取消
   const soonSlotId = 'soon-slot';
   state.banners[0].slots.push({ id: soonSlotId, regionId, date: dateAfter(1), timeLabel: '10:00-11:00', capacity: 5, booked: 1, price: 68 });
   state.bookings.push({
     id: 'bk-soon', uid: 10000001, name: '李四', idNumber: '310101199001011235',
     activityId: bannerId, activityTitle: '回归测试活动', regionId, regionName: '测试地点',
     slotId: soonSlotId, packageId: pkgId, packageName: '单人票', checkinCode: '100000099',
-    date: dateAfter(1), timeLabel: '10:00-11:00', price: 68, status: 'booked',
+    date: dateAfter(1), timeLabel: '10:00-11:00', price: 68, status: 'booked', payStatus: 'paid',
     qrPayload: '100000099', refunded: false, refundAmount: 0, createdAt: Date.now(),
   });
   r = await store.cancelBooking('bk-soon', 10000001);
-  assert(r.error && r.error.code === 'TOO_LATE', '不足 24 小时应禁止取消');
+  assert(r.error && r.error.code === 'TOO_LATE', '已支付且不足 24 小时应禁止取消');
 
-  // 超时未核销：不会自动退款，仅标记 expired；只能管理员退款
+  // 超时未核销：直接作废（canceled）并归入「已取消」分栏，不显示在「已预约」，不自动退款
   state.bookings.push({
     id: 'bk-expired', uid: 10000002, name: '王五', idNumber: '310101199001011236',
     activityId: bannerId, activityTitle: '回归测试活动', regionId, regionName: '测试地点',
@@ -122,9 +135,9 @@ async function run() {
     qrPayload: '100000098', refunded: false, refundAmount: 0, createdAt: Date.now(),
   });
   const userBookings = (await store.getBookingsByUser(10000002)).data;
-  const expired = userBookings.find((b) => b.id === 'bk-expired');
-  assert(expired && expired.expired === true && expired.displayStatus === 'booked' && !expired.refunded,
-    '超时订单应保留未核销且不自动退款');
+  const voided = userBookings.find((b) => b.id === 'bk-expired');
+  assert(voided && voided.canceled && voided.displayStatus === 'canceled' && !voided.refunded && voided.qrPayload === '',
+    '超时未核销订单应直接作废并归入已取消分栏，且不自动退款');
   const adminBookings = (await store.getAllBookings()).data;
   assert(!adminBookings.some((b) => b.refundBy === 'auto'), '不应再产生自动退款订单');
 
@@ -132,7 +145,7 @@ async function run() {
   assert(!r.error && r.data.refunded && r.data.refundBy === 'admin' && r.data.qrPayload === '',
     '管理员应能手动退款并作废凭证');
   r = await store.checkInBooking('bk-expired');
-  assert(r.error && r.error.code === 'REFUNDED', '已退款订单不可核销');
+  assert(r.error && r.error.code === 'CANCELED', '已作废订单不可核销');
 
   // 核销严格限定在订单自身的预约时间段内：提前、超时均拒绝
   r = await store.checkInBooking('bk-soon');
@@ -160,7 +173,17 @@ async function run() {
     phases.find((b) => b.id === 'bk-late').checkInPhase === 'expired',
     '订单应返回核销窗口状态供管理端展示');
 
-  console.log('[PASS] 开放窗口 / 24 小时取消 / 取消自动退款 / 超时不自动退款 / 管理员手动退款 / 核销时段校验 全部通过');
+  // 订单中心详情：按商户订单号查询，返回脱敏字段（不含身份证 / 核销码 / 二维码）
+  const tradeNo = state.bookings.find((b) => b.id === bookingId).outTradeNo;
+  assert(tradeNo, '预约应生成商户订单号');
+  const detail = await store.getBookingByOutTradeNo(tradeNo);
+  assert(!detail.error && detail.data.outTradeNo === tradeNo && detail.data.nameMasked.indexOf('张') === 0,
+    '应按商户订单号返回脱敏订单详情');
+  assert(!('idNumber' in detail.data) && !('qrPayload' in detail.data) && !('checkinCode' in detail.data),
+    '订单详情不应返回身份证 / 核销码 / 二维码');
+  assert((await store.getBookingByOutTradeNo('NOT-EXIST')).error, '不存在的订单号应返回错误');
+
+  console.log('[PASS] 开放窗口 / 未支付随时取消 / 已支付 24 小时限制 / 超时未核销作废 / 管理员手动退款 / 核销时段校验 / 订单中心脱敏详情 全部通过');
 }
 
 run().catch((e) => { console.error('[FAIL] ' + e.message); process.exit(1); });

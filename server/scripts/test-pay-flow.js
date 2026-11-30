@@ -117,15 +117,16 @@ async function run() {
   };
   await store.init();
 
-  // 活动一：免费（不开支付）；活动二：需要微信支付
-  let r = await store.addBanner({ title: '免费活动' });
-  const freeBannerId = r.data.id;
-  r = await store.addBanner({ title: '付费活动' });
+  // 所有活动统一付费：后台已移除免费开关，旧 payRequired=false 传参也被忽略
+  let r = await store.addBanner({ title: '活动一' });
+  const bannerAId = r.data.id;
+  assert(r.data.payRequired === true, '所有活动应默认强制付费');
+  r = await store.addBanner({ title: '活动二' });
   const payBannerId = r.data.id;
-  r = await store.updateBanner(payBannerId, { payRequired: true });
-  assert(!r.error && r.data.payRequired === true, '应可开启活动支付开关');
+  r = await store.updateBanner(payBannerId, { payRequired: false });
+  assert(!r.error && r.data.payRequired === true, '旧支付开关应被忽略，活动仍为付费');
 
-  for (const [bid, name] of [[freeBannerId, '免费地点'], [payBannerId, '付费地点']]) {
+  for (const [bid, name] of [[bannerAId, '地点一'], [payBannerId, '地点二']]) {
     await store.addActivityRegion(bid, name);
     const regions = (await store.getActivityRegions(bid)).data;
     await store.addSlotBatch(bid, { regionId: regions[0].id, date: dateAfter(5), timeLabels: ['10:00-11:00'], capacity: 5, price: 0 });
@@ -135,13 +136,19 @@ async function run() {
   const slotId = slots[0].id;
   const pkgs = (await store.getPackages(payBannerId, slots[0].regionId)).data;
   const pkgId = pkgs[0].id;
-  const freeSlots = (await store.getActivitySlots(freeBannerId)).data;
 
-  // 1) 免费活动：订单直接 paid，取消走原逻辑
-  r = await store.createBooking({ uid: 10000001, name: '张三', idNumber: '310101199001011234', slotId: freeSlots[0].id, packageId: (await store.getPackages(freeBannerId, freeSlots[0].regionId)).data[0].id });
-  assert(!r.error && r.data.payStatus === 'paid' && !r.data.outTradeNo, '免费活动订单应直接为 paid');
-  r = await store.cancelBooking(r.data.id, 10000001);
-  assert(!r.error && r.data.refunded && r.data.refundBy === 'user', '免费订单取消应保留原退款行为');
+  // 零价套餐应被拒绝（所有产品都要付费）
+  r = await store.addPackage(payBannerId, { regionId: slots[0].regionId, name: '零价票', price: 0, quantity: 1 });
+  assert(r.error && r.error.code === 'INVALID_PAYLOAD', '零价套餐应被拒绝');
+
+  // 1) 所有订单统一 unpaid；未支付订单可随时取消，不受 24 小时窗口限制
+  r = await store.createBooking({ uid: 10000001, name: '张三', idNumber: '310101199001011234', slotId: slots[0].id, packageId: pkgId });
+  assert(!r.error && r.data.payStatus === 'unpaid' && !!r.data.outTradeNo, '所有订单应为待支付');
+  const cancelId = r.data.id;
+  state.bookings.find((b) => b.id === cancelId).date = dateAfter(0); // 移到当天，距开始不足 24 小时
+  r = await store.cancelBooking(cancelId, 10000001);
+  assert(!r.error && r.data.canceled && !r.data.refunded, '未支付订单可随时取消且不产生退款');
+  assert(wxRefunds.length === 0, '未支付订单取消不应调用微信退款');
 
   // 2) 付费活动：订单 unpaid，含商户单号与 15 分钟支付截止
   r = await store.createBooking({ uid: 10000001, name: '李四', idNumber: '310101199001011235', slotId, packageId: pkgId });
@@ -185,6 +192,8 @@ async function run() {
   assert(wxRefunds[0].amount.refund === 6800 && wxRefunds[0].amount.total === 6800, '退款金额应为全额 6800 分');
   const slotAfter = (await store.getActivitySlots(payBannerId)).data.find((s) => s.id === slotId);
   assert(slotAfter.booked === 0, '取消后应释放时段名额');
+  const pkgAfterCancel = state.banners.find((b) => b.id === payBannerId).packages.find((p) => p.id === pkgId);
+  assert(pkgAfterCancel.sold === 0, '取消后应同步释放套餐库存 sold');
   r = await store.cancelBooking(bkId, 10000001);
   assert(r.error && r.error.code === 'ALREADY_CANCELED', '已取消订单不可重复取消');
 
@@ -198,6 +207,8 @@ async function run() {
   assert(closed.canceled && closed.payStatus === 'unpaid' && !closed.refunded, '超时未支付订单应自动关闭且不产生退款');
   const slotAfterClose = (await store.getActivitySlots(payBannerId)).data.find((s) => s.id === slotId);
   assert(slotAfterClose.booked === 0, '关闭后应释放名额');
+  const pkgAfterClose = state.banners.find((b) => b.id === payBannerId).packages.find((p) => p.id === pkgId);
+  assert(pkgAfterClose.sold === 0, '关闭后应同步释放套餐库存 sold');
 
   // 9) 迟到通知：订单关闭后微信才通知支付成功 → 标记 paid（保留 canceled），管理员可原路退款
   r = await store.processPayNotification({ out_trade_no: closed.outTradeNo, transaction_id: '420000TX2', trade_state: 'SUCCESS', amount: { total: 6800 } });
@@ -213,7 +224,7 @@ async function run() {
   r = await store.adminRefundBooking(bk3.id);
   assert(!r.error && r.data.refunded && wxRefunds.length === 2, '未支付订单退款不应调用微信退款接口');
 
-  console.log('[PASS] 支付开关/下单金额/通知幂等/金额校验/超时关闭/迟到支付/用户与管理员原路退款 全部通过');
+  console.log('[PASS] 统一付费/零价拒绝/未支付随时取消/下单金额/通知幂等/金额校验/超时关闭/迟到支付/用户与管理员原路退款 全部通过');
 }
 
 run().catch((e) => { console.error('[FAIL] ' + e.message); process.exit(1); });

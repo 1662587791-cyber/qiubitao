@@ -12,7 +12,7 @@
 //   notify_url       支付回调地址（必须 HTTPS 公网可达）
 //
 // 未找到/未配齐配置时 enabled=false：所有支付函数直接返回 PAY_NOT_CONFIGURED，
-// 业务层对「免费活动」保持原有流程，不影响现有系统。
+// 业务层将拒绝新预约（所有产品统一付费，不再降级为免费）。
 const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
@@ -46,7 +46,7 @@ function loadConfig() {
     }
   }
   config = false; // 显式标记「未配置」，避免重复读盘
-  console.log('[wxpay] 未找到微信支付配置，支付功能已禁用（免费/演示模式）');
+  console.log('[wxpay] 未找到微信支付配置，支付功能已禁用（新预约将被拒绝）');
   return false;
 }
 

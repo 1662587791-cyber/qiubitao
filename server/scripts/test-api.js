@@ -229,21 +229,19 @@ async function main() {
     const d = await api('GET', '/api/bookings');
     assert(Array.isArray(d) && d.some((b) => b.id === bookingId), '全部预约中未找到');
   });
-  await step('核销预约', async () => {
-    const d = await api('POST', '/api/bookings/' + bookingId + '/checkin', {});
-    assert(d.status === 'checked', '状态未变为 checked');
+  await step('核销预约（时段外应拒绝：测试时段在 3 天后，属于提前核销）', async () => {
+    await expectError('CHECKIN_TOO_EARLY', 'POST', '/api/bookings/' + bookingId + '/checkin', {});
   });
-  await step('重复核销被拒绝', async () => {
-    await expectError('ALREADY_CHECKED', 'POST', '/api/bookings/' + bookingId + '/checkin', {});
+  await step('重复核销仍被拒绝（时段未到）', async () => {
+    await expectError('CHECKIN_TOO_EARLY', 'POST', '/api/bookings/' + bookingId + '/checkin', {});
   });
-  await step('二维码核销', async () => {
+  await step('二维码核销（时段外应拒绝：属于提前核销）', async () => {
     const d = await api('POST', '/api/bookings', {
       uid: userId, name: '李四光', idNumber: 'TESTID2_' + tag, slotId: slotId2, packageId: packageId2,
     });
     bookingId2 = d.id;
     const code = 'FEB|' + bookingId2 + '|' + qrChecksum(bookingId2);
-    const r = await api('POST', '/api/bookings/checkin-code', { code });
-    assert(r.status === 'checked', '二维码核销失败');
+    await expectError('CHECKIN_TOO_EARLY', 'POST', '/api/bookings/checkin-code', { code });
   });
   await step('取消预约（未来时段）', async () => {
     // 第三个时段 19:00-20:00，距现在 3 天，满足提前 24 小时取消

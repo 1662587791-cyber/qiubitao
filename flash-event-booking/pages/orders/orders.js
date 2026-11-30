@@ -1,12 +1,12 @@
 const store = require('../../utils/store');
 const qr = require('../../utils/qrcode');
 
-// 分栏：已预约 / 已核销 / 已取消（已取消含用户主动取消与管理员退款）
-// 超时未核销订单不再自动退款：保留在未核销中并标记「已结束」，只能由管理员后台手动退款
+// 分栏：全部 / 待支付（15 分钟保留窗口内）/ 已预约；已核销与已取消（含超时未核销作废、超时关闭与管理员退款）的订单都归入「全部」
+// 超时未核销的订单直接作废并归入「全部」，不显示在「已预约」；已支付作废订单不自动退款，由管理员后台手动退款兜底
 const FILTERS = [
+  { key: 'all', label: '全部' },
+  { key: 'unpaid', label: '待支付' },
   { key: 'booked', label: '已预约' },
-  { key: 'checked', label: '已核销' },
-  { key: 'canceled', label: '已取消' },
 ];
 
 // 支付倒计时文案：x 分 y 秒（不足 1 分钟显示秒）
@@ -21,8 +21,8 @@ Page({
   data: {
     user: null,
     filters: FILTERS,
-    activeFilter: 'booked',
-    counts: { booked: 0, checked: 0, canceled: 0 },
+    activeFilter: 'all',
+    counts: { all: 0, unpaid: 0, booked: 0 },
     filteredBookings: [],
     loaded: false,
     // 二维码凭证弹窗
@@ -41,26 +41,79 @@ Page({
     this.refresh();
   },
 
+  onHide() {
+    this.stopTicker();
+  },
+
+  onUnload() {
+    this.stopTicker();
+  },
+
   refresh() {
     const user = store.getUser();
     if (!user) {
-      this.setData({ user: null, loaded: true, counts: { booked: 0, checked: 0, canceled: 0 }, filteredBookings: [] });
+      this.stopTicker();
+      this.setData({ user: null, loaded: true, counts: { all: 0, unpaid: 0, booked: 0 }, filteredBookings: [] });
       return;
     }
     store.getBookingsByUser(user.uid).then((bookingRes) => {
       const bookings = bookingRes.error ? [] : bookingRes.data;
-      const counts = { booked: 0, checked: 0, canceled: 0 };
-      for (const b of bookings) {
-        if (counts[b.displayStatus] !== undefined) counts[b.displayStatus] += 1;
-      }
-      // canCancel：开始前 24 小时以上才展示「取消预约」按钮（服务端再做最终校验）
+      const counts = { all: 0, unpaid: 0, booked: 0 };
+      // canCancel：未支付订单随时可取消；已支付订单开始前 24 小时以上才展示「取消预约」按钮（服务端再做最终校验）
       const decorated = bookings.map((b) => Object.assign({}, b, {
         canCancel: store.canCancelBooking(b),
         payRemainingText: b.canPay ? payRemainingText(b.payRemainingMs) : '',
+        // 分栏归组：未支付订单进入「待支付」；正常预约进入「已预约」；已核销/已取消/已作废都归入「全部」
+        // 前端兜底：支付已超时（服务端即将关闭）或预约时段已结束的订单，不再显示在「已预约」
+        bucket: b.payStatus === 'unpaid' && !b.canceled && !b.refunded && !b.payExpired
+          ? 'unpaid'
+          : b.displayStatus === 'booked' && !store.slotEnded(b.date, b.timeLabel) ? 'booked' : 'all',
       }));
-      const filtered = decorated.filter((b) => b.displayStatus === this.data.activeFilter);
+      counts.all = decorated.length;
+      for (const b of decorated) {
+        if (b.bucket !== 'all') counts[b.bucket] += 1;
+      }
+      const filtered = this.data.activeFilter === 'all'
+        ? decorated
+        : decorated.filter((b) => b.bucket === this.data.activeFilter);
       this.setData({ user, loaded: true, counts, filteredBookings: filtered });
+      this.startTicker();
     });
+  },
+
+  // ---------- 动态支付倒计时 ----------
+  // 有待支付订单时每秒本地刷新剩余时间；倒计时归零后重新拉取订单（服务端会关闭超时订单并释放名额）
+  startTicker() {
+    this.stopTicker();
+    const hasUnpaid = this.data.filteredBookings.some((b) => b.bucket === 'unpaid');
+    if (!hasUnpaid) return;
+    this._payTicker = setInterval(() => this.tickCountdown(), 1000);
+  },
+
+  stopTicker() {
+    if (this._payTicker) {
+      clearInterval(this._payTicker);
+      this._payTicker = null;
+    }
+  },
+
+  tickCountdown() {
+    let expiredFound = false;
+    const filteredBookings = this.data.filteredBookings.map((b) => {
+      if (b.bucket !== 'unpaid' || !b.payExpireAt) return b;
+      const remain = b.payExpireAt - Date.now();
+      if (remain <= 0) {
+        expiredFound = true;
+        return b;
+      }
+      return Object.assign({}, b, { payRemainingText: payRemainingText(remain) });
+    });
+    if (expiredFound) {
+      // 有订单倒计时归零：立即重新拉取，服务端会关闭超时订单并释放名额
+      this.refresh();
+      return;
+    }
+    this.setData({ filteredBookings });
   },
 
   onFilterTap(e) {

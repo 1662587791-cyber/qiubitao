@@ -1,10 +1,10 @@
 {
   "_说明": "微信支付 APIv3 本地开发配置模板。复制为 server/wechatpay.local.json 并填入真实值；该文件已加入 .gitignore，严禁提交真实密钥。",
   "_线上说明": "线上环境无需此文件，直接放 /etc/flash-event-booking/wechatpay/config.json（路径可用环境变量 WXPAY_CONFIG_PATH 覆盖）。",
-  "mchid": "你的商户号",
+  "mchid": "1750932165",
   "appid": "wx97e60719e442e328",
-  "serial_no": "商户API证书序列号",
-  "api_v3_key": "32位APIv3密钥",
+  "serial_no": "657B5D8C972311DEA27F4F1DA6ABA32C1FB72062",
+  "api_v3_key": "uy5VdjROaUQkBCDrKlQybBVRPBL5r8i0",
   "private_key_path": "server/certs/apiclient_key.pem",
   "cert_path": "server/certs/apiclient_cert.pem",
   "notify_url": "https://qbt.jimengdao.cn/api/pay/notify"

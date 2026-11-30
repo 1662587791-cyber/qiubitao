@@ -1,14 +1,14 @@
 // 用户端数据层（前后端分离版）：通过 HTTP 调用本地后端 server/ 的 REST API，
-// 与管理端 H5 共用同一数据库（server/data/db.json 或 MySQL）。
+// 与管理端 H5 共用同一 MySQL 数据库。
 // 所有函数返回 Promise<{ data, error }>，不抛异常；页面须用 await / .then 消费。
 //
 // 后端地址自适应：
-// - 微信开发者工具模拟器：必须用 127.0.0.1。系统开启代理时，局域网 IP（192.168.x.x）
-//   会走代理转发，代理不通就报 NETWORK；127.0.0.1 在免代理名单里，稳定可达。
-// - 手机真机调试：与手机同网段的电脑局域网 IP（LAN_BASES）
+// - 微信开发者工具模拟器：默认用本地后端 127.0.0.1:3000（本地开发/联调，数据只来自本地 MySQL）。
+//   本地服务未启动时会自动回退探测其他候选（如生产地址）。
+// - 手机真机调试：与手机同网段的电脑局域网 IP（LAN_BASES）；想连本地需在控制台 setApiBase 手动指定。
 // 首次请求会依次探测候选地址并缓存可用地址；网络变化后自动重新探测。
 // 换 Wi-Fi / 换电脑后，只需更新 LAN_BASES（后端启动日志会打印当前局域网地址）。
-const SIMULATOR_BASE = 'https://qbt.jimengdao.cn';
+const SIMULATOR_BASE = 'http://127.0.0.1:3000';
 const LAN_BASES = [
   'https://qbt.jimengdao.cn',
 ];
@@ -199,9 +199,10 @@ function slotStartMs(date, timeLabel) {
   return Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]), Number(t[1]) - 8, Number(t[2]));
 }
 
-// 是否可在开始前 24 小时以上取消（置灰用；最终以服务端校验为准）
+// 是否可取消（置灰用；最终以服务端校验为准）：未支付订单随时可取消；已支付订单需开始前 24 小时以上
 function canCancelBooking(booking) {
   if (!booking || booking.canceled || booking.refunded || booking.status !== 'booked') return false;
+  if (booking.payStatus === 'unpaid') return true;
   const start = slotStartMs(booking.date, booking.timeLabel);
   if (!start) return true; // 时间格式异常交给服务端判定
   return Date.now() <= start - 24 * 60 * 60 * 1000;
@@ -403,9 +404,14 @@ function getBookingsByUser(uid) {
   return request('GET', '/api/bookings?uid=' + encodeURIComponent(uid));
 }
 
-// 取消预约：开始前 24 小时以上可自助取消（退款 + 核销码作废 + 释放资格）
+// 取消预约：未支付随时可取消；已支付需开始前 24 小时以上（退款 + 核销码作废 + 释放资格）
 function cancelBooking(id, uid) {
   return request('POST', '/api/bookings/' + encodeURIComponent(id) + '/cancel', { uid: uid });
+}
+
+// 微信订单中心跳转：按商户订单号查询脱敏订单详情
+function getBookingByOutTradeNo(outTradeNo) {
+  return request('GET', '/api/bookings/by-trade-no?out_trade_no=' + encodeURIComponent(outTradeNo));
 }
 
 // ---------- 微信支付 ----------
@@ -481,6 +487,7 @@ module.exports = {
   syncLocalUser: setLocalUser,
   wxLogin,
   logout,
+  getBookingByOutTradeNo,
   beijingNow,
   todayStr,
   slotStartMs,

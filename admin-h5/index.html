@@ -657,7 +657,7 @@ function benchOrderRows(list) {
     // 支付状态文案：unpaid/paid/退款处理中 + 微信交易号（便于对账）
     const payText = bk.payStatus === 'unpaid'
       ? (bk.canceled ? '未支付（订单已关闭）' : bk.payExpired ? '未支付（已超时）' : '未支付（15 分钟内有效）')
-      : (bk.transactionId ? '微信支付已支付' : '免费/无需支付');
+      : (bk.transactionId ? '微信支付已支付' : '历史订单（无微信交易号）');
     const refundText = bk.refunded
       ? '<span class="bk-row refund">' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount + (bk.refundPending ? '（处理中）' : '') + '</span>'
       : '';
@@ -798,7 +798,7 @@ function actDetailBody() {
     '<span class="bk-row">金额：¥' + bk.price + (bk.refunded ? ' · ' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount : '') + '</span>' +
     '<span class="bk-row">支付：' + esc(bk.payStatus === 'unpaid'
       ? (bk.canceled ? '未支付（订单已关闭）' : bk.payExpired ? '未支付（已超时）' : '未支付（15 分钟内有效）')
-      : (bk.transactionId ? '微信支付已支付' : '免费/无需支付')) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款处理中' : '') + '</span>' +
+      : (bk.transactionId ? '微信支付已支付' : '历史订单（无微信交易号）')) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款处理中' : '') + '</span>' +
     (bk.checkInPhase === 'upcoming' ? '<span class="bk-row">未到预约时间段，暂不可核销</span>' : '') +
     (bk.checkInPhase === 'expired' ? '<span class="bk-row">预约时间段已结束，超时核销不予通过，未核销订单请由管理员手动退款</span>' : '') +
     '</div>' +
@@ -978,10 +978,6 @@ function cfgTabHtml(b) {
     '<div class="form-item"><span class="form-label">结束时间（留空表示不设截止）</span><input type="datetime-local" value="' + esc(cfg.endAt || '') + '" onchange="state.cfg.endAt=this.value"></div>' +
     '<button class="btn btn-primary" style="width:100%" onclick="saveBookingWindow()">保存开放时间</button>' +
     '<div class="sub" style="margin-top:8px">' + esc(bookingWindowText(b)) + '</div></div>' +
-    '<div class="card"><div class="card-title">支付设置</div>' +
-    '<label style="display:flex;align-items:flex-start;gap:8px;line-height:1.5"><input type="checkbox" style="margin-top:3px" ' + (b.payRequired ? 'checked' : '') + ' onchange="setPayRequired(this.checked)">' +
-    '<span>该活动需要微信支付（用户预约后须在 15 分钟内完成支付，超时订单自动关闭并释放名额；关闭后活动恢复免费预约）</span></label>' +
-    '<div class="sub" style="margin-top:6px">需先在服务器配置微信支付参数，否则无法开启</div></div>' +
     '<div class="card"><div class="card-title">本活动地区</div>' +
     '<div class="grid2">' + (regionCells || '<span class="sub">暂无地区，请先添加</span>') + '</div>' +
     '<div style="display:flex;gap:10px"><input type="text" id="newRegion" placeholder="新增地区名称"><button class="btn btn-primary btn-sm" style="flex-shrink:0;width:110px" onclick="addRegion()">添加</button></div></div>' +
@@ -1107,7 +1103,7 @@ function savePackage() {
   const qtyRaw = document.getElementById('pkgQty').value;
   const quantity = Number(qtyRaw);
   if (!name) { toast('请填写套餐名称'); return; }
-  if (!isFinite(price) || price < 0) { toast('价格格式不正确'); return; }
+  if (!isFinite(price) || price <= 0) { toast('价格须大于 0 元（所有套餐均需付费）'); return; }
   if (qtyRaw === '' || !isFinite(quantity) || quantity < 0 || Math.floor(quantity) !== quantity) { toast('数量须为非负整数'); return; }
   if (!state.pkgRegionId) { toast('请先添加地区'); return; }
   const payload = { regionId: state.pkgRegionId, name, price: Math.round(price * 100) / 100, quantity };
@@ -1234,13 +1230,7 @@ function applyIntervalPreset() {
 }
 
 // ---------- 直接保存：点按钮即写入数据库 ----------
-// 切换活动支付开关：开启后用户预约需在 15 分钟内完成微信支付
-function setPayRequired(required) {
-  api('PUT', '/api/banners/' + state.bannerId, { payRequired: !!required }).then(() => {
-    toast(required ? '已开启微信支付（预约后须 15 分钟内支付）' : '已关闭活动支付，恢复免费预约', true);
-    reloadActConfig();
-  }).catch(() => { reloadActConfig(); });
-}
+// 支付设置已统一移除：所有活动与套餐均须微信支付，不再区分免费活动。
 function addRegion() {
   const el = document.getElementById('newRegion');
   const name = (el.value || '').trim();

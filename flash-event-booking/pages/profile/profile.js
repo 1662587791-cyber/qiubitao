@@ -12,11 +12,11 @@ function resolveAvatar(avatar) {
   return store.toAbsUrl(avatar);
 }
 
-// 分栏计数：已预约 / 已核销 / 已取消（含主动取消与管理员退款）
+// 分栏计数：全部 / 待支付 / 已预约（已核销与已取消的订单都计入「全部」）
 const FILTERS = [
+  { key: 'all', label: '全部' },
+  { key: 'unpaid', label: '待支付' },
   { key: 'booked', label: '已预约' },
-  { key: 'checked', label: '已核销' },
-  { key: 'canceled', label: '已取消' },
 ];
 
 Page({
@@ -29,7 +29,7 @@ Page({
 
     // 三分栏计数（仅展示数量，预约详情在预约订单页查看）
     filters: FILTERS,
-    counts: { booked: 0, checked: 0, canceled: 0 },
+    counts: { all: 0, unpaid: 0, booked: 0 },
     // 管理员标识：由管理端「管理员」页绑定微信号后生效
     isAdmin: false,
     // 编辑资料弹窗
@@ -81,7 +81,7 @@ Page({
       this.setData({
         user: null,
         isAdmin: false,
-        counts: { booked: 0, checked: 0, canceled: 0 },
+        counts: { all: 0, unpaid: 0, booked: 0 },
         avatarSrc: DEFAULT_AVATAR,
         displayNickname: '未登录',
         displayUid: '登录后显示 UID',
@@ -90,9 +90,12 @@ Page({
     }
     store.getBookingsByUser(user.uid).then((bookingRes) => {
       const bookings = bookingRes.error ? [] : bookingRes.data;
-      const counts = { booked: 0, checked: 0, canceled: 0 };
+      const counts = { all: bookings.length, unpaid: 0, booked: 0 };
       for (const b of bookings) {
-        if (counts[b.displayStatus] !== undefined) counts[b.displayStatus] += 1;
+        // 未支付且未关闭的订单计入「待支付」；正常预约计入「已预约」；已核销/已取消/已作废仅计入「全部」
+        // 前端兜底：支付已超时或预约时段已结束的订单不再计入「已预约」
+        if (b.payStatus === 'unpaid' && !b.canceled && !b.refunded && !b.payExpired) counts.unpaid += 1;
+        else if (b.displayStatus === 'booked' && !store.slotEnded(b.date, b.timeLabel)) counts.booked += 1;
       }
       this.setData({
         user,

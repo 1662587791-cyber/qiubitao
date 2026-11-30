@@ -1,0 +1,35 @@
+<view class="page">
+  <view class="loading" wx:if="{{loading}}">订单详情加载中…</view>
+
+  <view class="empty" wx:elif="{{error}}">
+    <text class="empty-text">{{error}}</text>
+    <button class="btn-primary" bindtap="goOrders">查看我的预约</button>
+  </view>
+
+  <block wx:if="{{!loading && order}}">
+    <view class="status-card">
+      <text class="status-text">{{order.statusText}}</text>
+      <text class="status-tip">商户订单号：{{order.outTradeNo}}</text>
+    </view>
+
+    <view class="card">
+      <view class="row"><text class="key">活动</text><text class="val">{{order.activityTitle}}</text></view>
+      <view class="row"><text class="key">地区</text><text class="val">{{order.regionName}}</text></view>
+      <view class="row"><text class="key">预约时间</text><text class="val">{{order.date}} {{order.timeLabel}}</text></view>
+      <view class="row"><text class="key">套餐</text><text class="val">{{order.packageName}}</text></view>
+      <view class="row"><text class="key">预约人</text><text class="val">{{order.nameMasked}}</text></view>
+    </view>
+
+    <view class="card">
+      <view class="row"><text class="key">订单金额</text><text class="val price">¥{{order.price}}</text></view>
+      <view class="row"><text class="key">下单时间</text><text class="val">{{order.createdAtText}}</text></view>
+      <view class="row" wx:if="{{order.payAtText}}"><text class="key">支付时间</text><text class="val">{{order.payAtText}}</text></view>
+      <view class="row" wx:if="{{order.transactionId}}"><text class="key">微信交易单号</text><text class="val small">{{order.transactionId}}</text></view>
+      <view class="row" wx:if="{{order.refunded}}"><text class="key">退款金额</text><text class="val refund">¥{{order.refundAmount}}</text></view>
+    </view>
+
+    <button class="btn-copy" bindtap="copyNo">复制商户订单号</button>
+    <button class="btn-primary" bindtap="goOrders">查看我的预约</button>
+    <text class="tip">如需取消或退款，请在小程序「我的预约」中操作；已取消订单仍可在此查看。</text>
+  </block>
+</view>

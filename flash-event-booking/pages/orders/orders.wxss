@@ -172,6 +172,11 @@
 }
 
 /* ---------- 空状态 ---------- */
+.empty-text {
+  font-size: 26rpx;
+  color: #9aa0a6;
+}
+
 .empty-btn {
   margin: 24rpx auto 0;
   width: 320rpx;

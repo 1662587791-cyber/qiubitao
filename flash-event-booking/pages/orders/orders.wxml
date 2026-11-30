@@ -1,5 +1,5 @@
 <view class="page">
-  <!-- 状态导航栏：已预约 / 已核销 / 已取消（含主动取消与管理员退款） -->
+  <!-- 状态导航栏：全部 / 待支付 / 已预约（已核销与已取消的订单都归入「全部」） -->
   <view class="filter-bar">
     <view
       wx:for="{{filters}}"
@@ -29,8 +29,7 @@
         <text class="booking-price">¥{{item.price}}</text>
       </view>
       <text class="booking-name">实名：{{item.name}}</text>
-      <text class="booking-pay" wx:if="{{item.payStatus === 'unpaid' && !item.canceled && !item.refunded}}">{{item.canPay ? '待支付（剩余 ' + item.payRemainingText + '），请尽快完成支付' : '支付已超时，订单即将关闭'}}</text>
-      <text class="booking-expired" wx:if="{{item.expired && !item.refunded && item.payStatus === 'paid'}}">预约时段已结束，未核销订单请联系管理员处理退款</text>
+      <text class="booking-pay" wx:if="{{item.payStatus === 'unpaid' && !item.canceled && !item.refunded}}">待支付（剩余 {{item.payRemainingText}}），支付成功后名额正式生效</text>
       <text class="booking-refund" wx:if="{{item.refunded}}">{{item.refundBy === 'admin' ? '管理员已退款' : '已退款'}} ¥{{item.refundAmount}}</text>
       <view class="booking-actions" wx:if="{{item.displayStatus === 'booked' && item.payStatus === 'unpaid' && !item.canceled && !item.refunded}}">
         <button class="action-btn btn-pay" data-id="{{item.id}}" bindtap="onPayTap">去支付 ¥{{item.price}}</button>
@@ -42,6 +41,7 @@
       </view>
     </view>
     <view class="empty" wx:if="{{filteredBookings.length === 0}}">
+      <text class="empty-text">暂无预约订单</text>
     </view>
   </block>
 

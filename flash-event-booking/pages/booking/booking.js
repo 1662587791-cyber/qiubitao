@@ -328,7 +328,7 @@ Page({
     if (!this.data.paying) this.setData({ showPay: false });
   },
 
-  // 支付确认：创建订单后按订单支付状态分支 —— 需支付订单调起 wx.requestPayment，免费订单直接出票
+  // 支付确认：创建订单后统一调起 wx.requestPayment；历史已支付订单直接出票
   onPayConfirm() {
     if (this.data.paying) return;
     const user = store.getUser();
@@ -363,7 +363,7 @@ Page({
           this.startWechatPay(bk);
           return;
         }
-        // 免费活动：直接展示预约成功与核销二维码
+        // 历史已支付订单：直接展示预约成功与核销二维码
         this.setData({ showSuccess: true }, () => this.drawSuccessQr());
       });
   },

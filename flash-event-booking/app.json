@@ -4,6 +4,7 @@
     "pages/booking/booking",
     "pages/profile/profile",
     "pages/orders/orders",
+    "pages/order-detail/order-detail",
     "pages/address/address",
     "pages/service/service",
     "pages/notice/notice",

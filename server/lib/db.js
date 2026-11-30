@@ -78,8 +78,8 @@ const SCHEMA = [
     active TINYINT(1) NOT NULL DEFAULT 1,
     start_at BIGINT NOT NULL DEFAULT 0,
     end_at BIGINT NOT NULL DEFAULT 0,
-    -- 是否需要微信支付：0=免费活动（订单直接视为已支付，保持历史流程）
-    pay_required TINYINT(1) NOT NULL DEFAULT 0,
+    -- 兼容历史字段：所有活动统一付费，恒为 1（后台已移除免费开关）
+    pay_required TINYINT(1) NOT NULL DEFAULT 1,
     regions JSON NULL,
     slots JSON NULL,
     packages JSON NULL,
