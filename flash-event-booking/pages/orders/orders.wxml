@@ -23,6 +23,7 @@
     <view class="booking-card" wx:for="{{filteredBookings}}" wx:key="id">
       <view class="booking-top">
         <text class="booking-region">{{item.activityTitle}} · {{item.regionName}}</text>
+        <text class="booking-status status-{{item.statusClass}}">{{item.statusText}}</text>
       </view>
       <view class="booking-detail">
         <text class="booking-line">{{item.date}} · {{item.timeLabel}}</text>

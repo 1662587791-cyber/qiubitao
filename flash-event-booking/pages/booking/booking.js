@@ -392,6 +392,8 @@ Page({
         success: () => this.waitForPaid(bk.id),
         fail: (err) => {
           const canceled = /cancel/i.test(String((err && err.errMsg) || ''));
+          // 保留微信返回的原始 errMsg（如 banned / 小程序违规），便于在真机调试面板定位账号侧限制
+          console.warn('[pay] wx.requestPayment fail:', err);
           wx.showModal({
             title: canceled ? '已取消支付' : '支付未完成',
             content: '订单已保留，请于 15 分钟内在「我的预约」中继续支付，超时未支付订单将自动关闭',

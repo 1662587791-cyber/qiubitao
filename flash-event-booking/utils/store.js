@@ -8,7 +8,7 @@
 // - 手机真机调试：与手机同网段的电脑局域网 IP（LAN_BASES）；想连本地需在控制台 setApiBase 手动指定。
 // 首次请求会依次探测候选地址并缓存可用地址；网络变化后自动重新探测。
 // 换 Wi-Fi / 换电脑后，只需更新 LAN_BASES（后端启动日志会打印当前局域网地址）。
-const SIMULATOR_BASE = 'http://127.0.0.1:3000';
+const SIMULATOR_BASE = 'https://qbt.jimengdao.cn';
 const LAN_BASES = [
   'https://qbt.jimengdao.cn',
 ];
@@ -459,7 +459,7 @@ function getActivityNotice(bannerId) {
 }
 
 // ---------- 管理员相关 ----------
-// 查询服务端用户资料（含 isAdmin 管理员标识，决定个人中心是否展示「后台管理」入口）
+// 查询服务端用户资料（含 isAdmin 管理员标识，决定个人中心是否展示「扫码核销」入口）
 function getRemoteUser(uid) {
   return request('GET', '/api/user?uid=' + encodeURIComponent(uid));
 }

@@ -809,10 +809,12 @@ function actDetailBody() {
       : '') +
     '</div>'
   ).join('');
-  return regionNav + dateNav + '<div class="filter-nav">' + [['total', '所有订单'], ['booked', '未核销'], ['checked', '已核销'], ['canceled', '已取消']].map((pair) => {
+  // 状态导航栏置顶，地点 / 日期筛选放在导航栏下方
+  const statusNav = '<div class="filter-nav">' + [['total', '所有订单'], ['booked', '未核销'], ['checked', '已核销'], ['canceled', '已取消']].map((pair) => {
       const k = pair[0];
       return '<div class="filter-item ' + (f === k ? 'active' : '') + '" onclick="benchFilter(\'' + k + '\')"><b>' + counts[k] + '</b>' + pair[1] + '</div>';
-    }).join('') + '</div>' +
+    }).join('') + '</div>';
+  return statusNav + regionNav + dateNav +
     (rows || '<div class="card"><div class="empty">暂无相关预约</div></div>');
 }
 // 活动详情筛选：只替换 #view-body 内容，不重绘整页（消除切筛选时的闪烁）

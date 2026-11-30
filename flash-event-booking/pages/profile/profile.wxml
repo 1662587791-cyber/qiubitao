@@ -46,14 +46,10 @@
 
   <!-- 功能入口 -->
   <view class="menu-card">
-    <!-- 管理员专属入口：微信号被管理端绑定为管理员后展示 -->
+    <!-- 管理员专属入口：微信号被管理端绑定为管理员后展示（后台管理入口已移除，仅保留扫码核销） -->
     <block wx:if="{{isAdmin}}">
       <navigator class="menu-item" url="/pages/verify/verify">
         <text class="menu-text admin-text">扫码核销</text>
-        <text class="menu-arrow">›</text>
-      </navigator>
-      <navigator class="menu-item" url="/pages/admin/admin">
-        <text class="menu-text admin-text">后台管理</text>
         <text class="menu-arrow">›</text>
       </navigator>
     </block>

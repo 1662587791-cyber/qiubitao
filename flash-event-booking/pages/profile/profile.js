@@ -104,7 +104,7 @@ Page({
         displayNickname: user && user.nickname ? user.nickname : '未登录',
         displayUid: user && user.uid ? 'UID：' + user.uid : '登录后显示 UID',
       });
-      // 查询服务端管理员标识：被管理端设为管理员的用户，展示「后台管理」与「扫码核销」入口
+      // 查询服务端管理员标识：被管理端设为管理员的用户，展示「扫码核销」入口
       store.getRemoteUser(user.uid).then((res) => {
         if (!res.error) {
           // 头像/昵称以服务端数据库为准：本地缓存可能是旧的临时路径或空值

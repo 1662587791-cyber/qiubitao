@@ -69,6 +69,36 @@
   font-size: 30rpx;
   font-weight: 700;
   color: #1f2329;
+  flex: 1;
+  min-width: 0;
+}
+
+/* 全部订单状态备注：待支付 / 待核销 / 已核销 / 已过期 / 已取消 */
+.booking-status {
+  flex-shrink: 0;
+  margin-left: 16rpx;
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  line-height: 1.6;
+  font-weight: 600;
+}
+.status-waitpay,
+.status-waitcheck {
+  background: #fcebf3;
+  color: #b44c7d;
+}
+.status-checked {
+  background: #e8f7ee;
+  color: #16a34a;
+}
+.status-expired {
+  background: #fff3e6;
+  color: #d97706;
+}
+.status-canceled {
+  background: #f3f4f6;
+  color: #9aa0a6;
 }
 
 .booking-detail {

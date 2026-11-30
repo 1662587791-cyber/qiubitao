@@ -17,6 +17,28 @@ function payRemainingText(ms) {
   return m > 0 ? m + ' 分 ' + s + ' 秒' : s + ' 秒';
 }
 
+// 全部订单状态备注：区分待支付 / 待核销 / 已核销 / 已过期 / 已取消
+// 超时未支付或主动取消、退款都归为「已取消」；已支付但预约时段结束仍未核销归为「已过期」
+function orderStatus(b) {
+  if (b.canceled || b.refunded) {
+    if (b.payStatus === 'paid' && b.checkInPhase === 'expired' && !b.refunded) {
+      return { text: '已过期', cls: 'expired' };
+    }
+    return { text: '已取消', cls: 'canceled' };
+  }
+  if (b.displayStatus === 'checked') return { text: '已核销', cls: 'checked' };
+  if (b.displayStatus === 'booked' && b.payStatus === 'paid') {
+    if (b.checkInPhase === 'expired') return { text: '已过期', cls: 'expired' };
+    return { text: '待核销', cls: 'waitcheck' };
+  }
+  if (b.payStatus === 'unpaid') {
+    return b.payExpired
+      ? { text: '已取消', cls: 'canceled' }
+      : { text: '待支付', cls: 'waitpay' };
+  }
+  return { text: '已取消', cls: 'canceled' };
+}
+
 Page({
   data: {
     user: null,
@@ -60,15 +82,20 @@ Page({
       const bookings = bookingRes.error ? [] : bookingRes.data;
       const counts = { all: 0, unpaid: 0, booked: 0 };
       // canCancel：未支付订单随时可取消；已支付订单开始前 24 小时以上才展示「取消预约」按钮（服务端再做最终校验）
-      const decorated = bookings.map((b) => Object.assign({}, b, {
-        canCancel: store.canCancelBooking(b),
-        payRemainingText: b.canPay ? payRemainingText(b.payRemainingMs) : '',
-        // 分栏归组：未支付订单进入「待支付」；正常预约进入「已预约」；已核销/已取消/已作废都归入「全部」
-        // 前端兜底：支付已超时（服务端即将关闭）或预约时段已结束的订单，不再显示在「已预约」
-        bucket: b.payStatus === 'unpaid' && !b.canceled && !b.refunded && !b.payExpired
-          ? 'unpaid'
-          : b.displayStatus === 'booked' && !store.slotEnded(b.date, b.timeLabel) ? 'booked' : 'all',
-      }));
+      const decorated = bookings.map((b) => {
+        const status = orderStatus(b);
+        return Object.assign({}, b, {
+          canCancel: store.canCancelBooking(b),
+          payRemainingText: b.canPay ? payRemainingText(b.payRemainingMs) : '',
+          statusText: status.text,
+          statusClass: status.cls,
+          // 分栏归组：未支付订单进入「待支付」；正常预约进入「已预约」；已核销/已取消/已作废都归入「全部」
+          // 前端兜底：支付已超时（服务端即将关闭）或预约时段已结束的订单，不再显示在「已预约」
+          bucket: b.payStatus === 'unpaid' && !b.canceled && !b.refunded && !b.payExpired
+            ? 'unpaid'
+            : b.displayStatus === 'booked' && !store.slotEnded(b.date, b.timeLabel) ? 'booked' : 'all',
+        });
+      });
       counts.all = decorated.length;
       for (const b of decorated) {
         if (b.bucket !== 'all') counts[b.bucket] += 1;
@@ -187,7 +214,11 @@ Page({
           wx.showToast({ title: '支付成功', icon: 'success' });
           this.refresh();
         },
-        fail: () => this.refresh(),
+        fail: (err) => {
+          // 保留微信返回的原始 errMsg（如 banned / 小程序违规），便于在真机调试面板定位账号侧限制
+          console.warn('[pay] wx.requestPayment fail:', err);
+          this.refresh();
+        },
       });
     });
   },
