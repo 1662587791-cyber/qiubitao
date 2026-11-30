@@ -329,6 +329,30 @@
   border-radius: 16rpx;
 }
 
+/* 支付成功弹窗：二维码下方的明文核销码，点击可复制 */
+.success-code-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 20rpx;
+}
+
+.success-code-label {
+  font-size: 22rpx;
+  color: #9aa0a6;
+  margin-bottom: 6rpx;
+}
+
+.success-code-value {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #1f2329;
+  letter-spacing: 2rpx;
+  word-break: break-all;
+  text-align: center;
+  line-height: 1.5;
+}
+
 /* 弹窗底部已由 .popup 提供 40rpx 内边距，末块不再额外留白 */
 .qr-tip {
   display: block;

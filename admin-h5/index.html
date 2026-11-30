@@ -294,6 +294,11 @@ function buildTimeLabels(minutes) {
   return labels;
 }
 const STATUS_LABELS = { booked: '未核销', checked: '已核销', canceled: '已取消' };
+// 退款受理中但微信尚未确认时，后台先显示「退款中」，避免误判为可再次退款
+function bookingStatusTag(bk) {
+  if (bk.refundPending && !bk.refunded) return '<span class="tag tag-expired">退款中</span>';
+  return '<span class="tag tag-' + bk.displayStatus + '">' + (STATUS_LABELS[bk.displayStatus] || '') + '</span>';
+}
 
 function apiRaw(method, path, body) {
   const headers = {};
@@ -652,14 +657,14 @@ function benchSearchCardHtml() {
 
 function benchOrderRows(list) {
   const rows = (list || []).map((bk) => {
-    const canRefund = bk.displayStatus === 'booked' && !bk.refunded;
+    const canRefund = bk.displayStatus === 'booked' && !bk.refunded && !bk.refundPending;
     const canCheck = canRefund && bk.checkInPhase === 'open' && bk.payStatus === 'paid';
     // 支付状态文案：unpaid/paid/退款处理中 + 微信交易号（便于对账）
     const payText = bk.payStatus === 'unpaid'
       ? (bk.canceled ? '未支付（订单已关闭）' : bk.payExpired ? '未支付（已超时）' : '未支付（15 分钟内有效）')
       : (bk.transactionId ? '微信支付已支付' : '历史订单（无微信交易号）');
     const refundText = bk.refunded
-      ? '<span class="bk-row refund">' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount + (bk.refundPending ? '（处理中）' : '') + '</span>'
+      ? '<span class="bk-row refund">' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount + '</span>'
       : '';
     // 未到时段、已超时或未支付不展示核销入口，只保留管理员退款入口
     const phaseTip = canRefund && !canCheck
@@ -668,14 +673,14 @@ function benchOrderRows(list) {
       (canRefund ? '<button class="btn btn-danger btn-sm" onclick="benchRefund(\'' + bk.id + '\')">退款</button>' : '') +
       refundText + phaseTip;
     return '<div class="card"><div class="bk-top"><span class="bk-name">' + esc(bk.name) + '</span>' +
-    '<span class="tag tag-' + bk.displayStatus + '">' + STATUS_LABELS[bk.displayStatus] + '</span></div>' +
+    bookingStatusTag(bk) + '</div>' +
     '<div class="bk-rows">' +
     '<span class="bk-row">证件号：' + esc(bk.idNumber) + '</span>' +
     '<span class="bk-row">活动：' + esc(bk.activityTitle) + '</span>' +
     '<span class="bk-row">地区：' + esc(bk.regionName) + ' · 时间：' + esc(bk.date) + ' ' + esc(bk.timeLabel) + '</span>' +
     (bk.packageName ? '<span class="bk-row">套餐：' + esc(bk.packageName) + '</span>' : '') +
     '<span class="bk-row">金额：¥' + bk.price + '</span>' +
-    '<span class="bk-row">支付：' + esc(payText) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款处理中' : '') + '</span>' +
+    '<span class="bk-row">支付：' + esc(payText) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款中' : '') + '</span>' +
     (bk.checkinCode ? '<span class="bk-row">核销码：' + esc(bk.checkinCode) + '</span>' : '') +
     '</div>' +
     (actions ? '<div class="bk-actions">' + actions + '</div>' : '') +
@@ -790,7 +795,7 @@ function actDetailBody() {
     .slice().sort((x, y) => (x.date + x.timeLabel < y.date + y.timeLabel ? 1 : -1));
   const rows = list.map((bk) =>
     '<div class="card"><div class="bk-top"><span class="bk-name">' + esc(bk.name) + '</span>' +
-    '<span class="tag tag-' + bk.displayStatus + '">' + STATUS_LABELS[bk.displayStatus] + '</span></div>' +
+    bookingStatusTag(bk) + '</div>' +
     '<div class="bk-rows">' +
     '<span class="bk-row">证件号：' + esc(bk.idNumber) + '</span>' +
     '<span class="bk-row">地区：' + esc(bk.regionName) + ' · 时间：' + esc(bk.date) + ' ' + esc(bk.timeLabel) + '</span>' +
@@ -798,11 +803,11 @@ function actDetailBody() {
     '<span class="bk-row">金额：¥' + bk.price + (bk.refunded ? ' · ' + (bk.refundBy === 'admin' ? '管理员已退款' : '已退款') + ' ¥' + bk.refundAmount : '') + '</span>' +
     '<span class="bk-row">支付：' + esc(bk.payStatus === 'unpaid'
       ? (bk.canceled ? '未支付（订单已关闭）' : bk.payExpired ? '未支付（已超时）' : '未支付（15 分钟内有效）')
-      : (bk.transactionId ? '微信支付已支付' : '历史订单（无微信交易号）')) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款处理中' : '') + '</span>' +
+      : (bk.transactionId ? '微信支付已支付' : '历史订单（无微信交易号）')) + (bk.transactionId ? ' · 单号 ' + esc(bk.transactionId) : '') + (bk.refundPending && !bk.refunded ? ' · 退款中' : '') + '</span>' +
     (bk.checkInPhase === 'upcoming' ? '<span class="bk-row">未到预约时间段，暂不可核销</span>' : '') +
     (bk.checkInPhase === 'expired' ? '<span class="bk-row">预约时间段已结束，超时核销不予通过，未核销订单请由管理员手动退款</span>' : '') +
     '</div>' +
-    (bk.displayStatus === 'booked'
+    (bk.displayStatus === 'booked' && !bk.refundPending
       ? '<div style="margin-top:12px;display:flex;gap:10px">' +
         (bk.checkInPhase === 'open' && bk.payStatus === 'paid' ? '<button class="btn btn-ghost btn-sm" onclick="doCheckIn(\'' + bk.id + '\')">核销</button>' : '') +
         '<button class="btn btn-danger btn-sm" onclick="doRefund(\'' + bk.id + '\')">手动退款</button></div>'

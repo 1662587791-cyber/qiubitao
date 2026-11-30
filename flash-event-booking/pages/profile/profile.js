@@ -95,7 +95,7 @@ Page({
         // 未支付且未关闭的订单计入「待支付」；正常预约计入「已预约」；已核销/已取消/已作废仅计入「全部」
         // 前端兜底：支付已超时或预约时段已结束的订单不再计入「已预约」
         if (b.payStatus === 'unpaid' && !b.canceled && !b.refunded && !b.payExpired) counts.unpaid += 1;
-        else if (b.displayStatus === 'booked' && !store.slotEnded(b.date, b.timeLabel)) counts.booked += 1;
+        else if (b.displayStatus === 'booked' && !b.refundPending && !b.refunded && !store.slotEnded(b.date, b.timeLabel)) counts.booked += 1;
       }
       this.setData({
         user,

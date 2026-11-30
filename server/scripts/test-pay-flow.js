@@ -42,6 +42,7 @@ const TEST_CFG = {
 let prepaySeq = 0;
 const wxOrders = {}; // outTradeNo -> { state: 'NOTPAY'|'SUCCESS'|'CLOSED', total }
 const wxRefunds = []; // 已受理退款
+let wxRefundStatus = 'SUCCESS'; // 模拟微信退款受理状态，便于测试「退款中→已退款」收敛
 let lastPrepayBody = null;
 wxpay._setApiRequestImpl(async (method, requestPath, bodyObj) => {
   if (method === 'POST' && requestPath === '/v3/pay/transactions/jsapi') {
@@ -51,7 +52,7 @@ wxpay._setApiRequestImpl(async (method, requestPath, bodyObj) => {
     return { data: { prepay_id: 'pp_test_' + prepaySeq }, error: null };
   }
   if (method === 'GET' && requestPath.startsWith('/v3/pay/transactions/out-trade-no/')) {
-    const no = decodeURIComponent(requestPath.split('/')[4]);
+    const no = decodeURIComponent(requestPath.split('/')[5]);
     const o = wxOrders[no];
     if (!o) return { error: { code: 'WXPAY_ORDER_NOT_EXIST', message: 'ORDER_NOT_EXIST' } };
     return {
@@ -65,12 +66,12 @@ wxpay._setApiRequestImpl(async (method, requestPath, bodyObj) => {
   }
   if (method === 'POST' && requestPath === '/v3/refund/domestic/refunds') {
     wxRefunds.push(bodyObj);
-    return { data: { refund_id: 'rf_' + wxRefunds.length, out_refund_no: bodyObj.out_refund_no, status: 'SUCCESS' }, error: null };
+    return { data: { refund_id: 'rf_' + wxRefunds.length, out_refund_no: bodyObj.out_refund_no, status: wxRefundStatus }, error: null };
   }
   if (method === 'GET' && requestPath.startsWith('/v3/refund/domestic/refunds/')) {
-    const no = decodeURIComponent(requestPath.split('/')[4]);
+    const no = decodeURIComponent(requestPath.split('/')[5]);
     const r = wxRefunds.find((x) => x.out_refund_no === no);
-    return { data: { status: r ? 'SUCCESS' : 'NOT_FOUND', refund_id: 'rf_q' }, error: null };
+    return { data: { status: r ? wxRefundStatus : 'NOT_FOUND', refund_id: 'rf_q' }, error: null };
   }
   return { error: { code: 'UNMOCKED', message: method + ' ' + requestPath } };
 });
@@ -224,7 +225,19 @@ async function run() {
   r = await store.adminRefundBooking(bk3.id);
   assert(!r.error && r.data.refunded && wxRefunds.length === 2, '未支付订单退款不应调用微信退款接口');
 
-  console.log('[PASS] 统一付费/零价拒绝/未支付随时取消/下单金额/通知幂等/金额校验/超时关闭/迟到支付/用户与管理员原路退款 全部通过');
+  // 11) 退款回调丢失兜底：微信受理时返回 PENDING，后续查单变 SUCCESS 后应自动收敛为已退款
+  wxRefundStatus = 'PENDING';
+  r = await store.createBooking({ uid: 10000001, name: '孙七', idNumber: '310101199001011238', slotId, packageId: pkgId });
+  const bk4 = r.data;
+  r = await store.processPayNotification({ out_trade_no: bk4.outTradeNo, transaction_id: '420000TX4', trade_state: 'SUCCESS', amount: { total: 6800 } });
+  assert(r.handled, '退款兜底测试订单应先支付成功');
+  r = await store.adminRefundBooking(bk4.id);
+  assert(!r.error && r.data.refundPending && !r.data.refunded, '微信受理退款后应先显示退款中');
+  wxRefundStatus = 'SUCCESS';
+  const synced = (await store.getAllBookings()).data.find((b) => b.id === bk4.id);
+  assert(synced.refunded && !synced.refundPending, '退款回调丢失时应由查单兜底同步为已退款');
+
+  console.log('[PASS] 统一付费/零价拒绝/未支付随时取消/下单金额/通知幂等/金额校验/超时关闭/迟到支付/用户与管理员原路退款/退款状态查单兜底 全部通过');
 }
 
 run().catch((e) => { console.error('[FAIL] ' + e.message); process.exit(1); });

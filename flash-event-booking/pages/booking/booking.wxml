@@ -118,7 +118,7 @@
         <view class="pay-row pay-total"><text class="pay-key">金额</text><text class="pay-val pay-price">¥{{selectedPackage.price}}</text></view>
       </view>
       <button class="btn-primary pay-confirm" disabled="{{paying}}" bindtap="onPayConfirm">{{paying ? '支付中…' : '微信支付'}}</button>
-      <text class="pay-tip">下单后名额为您保留 15 分钟，请尽快完成支付；支付成功后名额正式生效，超时未支付将自动关闭并释放名额</text>
+      <text class="pay-tip">下单后名额为您保留 15 分钟，请尽快完成支付。支付成功后名额正式生效，超时未支付将自动关闭并释放名额</text>
     </view>
   </view>
 
@@ -135,7 +135,11 @@
       <view class="qr-wrap">
         <canvas type="2d" id="qrCanvas" class="qr-canvas"></canvas>
       </view>
-      <text class="qr-tip">请在预约时段内到场扫码核销，提前或超时不予通过；如需退款请在开始前 24 小时以上自助取消</text>
+      <view class="success-code-box" wx:if="{{successBooking}}">
+        <text class="success-code-label">核销码（点击复制）</text>
+        <text class="success-code-value" bindtap="copySuccessCode" user-select>{{successBooking.checkinCode || successBooking.qrPayload}}</text>
+      </view>
+      <text class="qr-tip">请在预约时段内到场扫码核销，提前或超时不予通过。如需退款请在开始前 24 小时以上自助取消</text>
     </view>
   </view>
 </view>

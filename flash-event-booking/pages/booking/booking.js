@@ -436,8 +436,24 @@ Page({
         const entry = res && res[0];
         if (!entry || !entry.node || !this.data.successBooking) return;
         const sizePx = entry.width || 180;
-        qr.drawToCanvas(entry.node, this.data.successBooking.qrPayload, sizePx);
+        const code = this.data.successBooking.qrPayload || this.data.successBooking.checkinCode;
+        if (!code) return;
+        qr.drawToCanvas(entry.node, code, sizePx);
       });
+  },
+
+  // 支付成功弹窗内核销码：点击即复制，与「我的预约」凭证弹窗保持一致
+  copySuccessCode() {
+    const bk = this.data.successBooking;
+    const code = bk && (bk.checkinCode || bk.qrPayload);
+    if (!code) {
+      wx.showToast({ title: '暂无核销码', icon: 'none' });
+      return;
+    }
+    wx.setClipboardData({
+      data: code,
+      success: () => wx.showToast({ title: '核销码已复制', icon: 'success' }),
+    });
   },
 
   // 关闭预约成功弹窗

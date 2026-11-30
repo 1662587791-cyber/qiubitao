@@ -257,6 +257,38 @@ function recordPayEvent(state, ev) {
   return true;
 }
 
+// 退款状态主动同步：微信退款回调可能延迟或丢失，读取订单列表时按退款单号限频查单收敛状态
+const REFUND_SYNC_INTERVAL_MS = 30 * 1000;
+const lastRefundSyncAt = new Map(); // outRefundNo -> 上次查询时间（仅内存，重启后重新查）
+async function syncPendingRefunds(state) {
+  if (!wxpay.enabled()) return;
+  const pending = state.bookings.filter((b) => b.refundPending && !b.refunded && b.outRefundNo);
+  if (!pending.length) return;
+  const now = Date.now();
+  let changed = false;
+  for (const bk of pending) {
+    const last = lastRefundSyncAt.get(bk.outRefundNo) || 0;
+    if (now - last < REFUND_SYNC_INTERVAL_MS) continue;
+    lastRefundSyncAt.set(bk.outRefundNo, now);
+    const q = await wxpay.queryRefund(bk.outRefundNo);
+    if (q.error) continue;
+    const status = String(q.data.refundStatus || '').toUpperCase();
+    if (status === 'SUCCESS') {
+      bk.refunded = true;
+      bk.refundAmount = bk.price;
+      bk.refundedAt = now;
+      bk.refundPending = false;
+      recordPayEvent(state, { outTradeNo: bk.outTradeNo, transactionId: bk.transactionId, outRefundNo: bk.outRefundNo, eventType: 'REFUND_QUERY_SUCCESS', payload: q.data });
+      changed = true;
+    } else if (status === 'ABNORMAL' || status === 'CLOSED') {
+      bk.refundPending = false;
+      recordPayEvent(state, { outTradeNo: bk.outTradeNo, transactionId: bk.transactionId, outRefundNo: bk.outRefundNo, eventType: 'REFUND_QUERY_' + status, payload: q.data });
+      changed = true;
+    }
+  }
+  if (changed) await saveDb(state);
+}
+
 // 释放订单占用的时段名额与套餐库存（超时关闭 / 取消 / 超时未核销作废共用）
 // 注意：套餐按订单快照 packageId 匹配；若管理端删除并重建过套餐，旧订单取消时将找不到原套餐，
 // 此时时段名额正常回退、套餐库存跳过并输出警告（需人工核对，避免库存虚耗）。
@@ -332,8 +364,9 @@ async function sweepExpiredBookings(state) {
   await saveDb(state);
 }
 
-// 统一扫描入口：先关超时未支付订单，再作废超时未核销订单
+// 统一扫描入口：先同步退款状态（回调兜底），再关超时未支付订单，最后作废超时未核销订单
 async function sweepBookings(state) {
+  await syncPendingRefunds(state);
   await sweepPayTimeout(state);
   await sweepExpiredBookings(state);
 }
@@ -1592,6 +1625,7 @@ async function adminRefundBooking(id) {
     booking.refundAmount = booking.price;
     booking.refundedAt = now;
     booking.refundBy = 'admin';
+    booking.refundPending = false;
   }
   // 核销码作废：退款后凭证立即失效
   booking.qrPayload = '';
@@ -1736,10 +1770,10 @@ async function processRefundNotification(refund) {
     await saveDb(state);
     return { handled: true, duplicate: false };
   }
-  if (refundStatus === 'ABNORMAL') {
-    // 退款异常：回退 pending 标记，等待管理员在商户平台处理
+  if (refundStatus === 'ABNORMAL' || refundStatus === 'CLOSED') {
+    // 退款异常/关闭：回退 pending 标记，等待管理员在商户平台处理
     booking.refundPending = false;
-    recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId, outRefundNo, eventType: 'REFUND_ABNORMAL', payload: refund });
+    recordPayEvent(state, { outTradeNo: booking.outTradeNo, transactionId, outRefundNo, eventType: 'REFUND_' + refundStatus, payload: refund });
     await saveDb(state);
     return { handled: true, refundStatus };
   }

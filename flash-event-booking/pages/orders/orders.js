@@ -20,6 +20,8 @@ function payRemainingText(ms) {
 // 全部订单状态备注：区分待支付 / 待核销 / 已核销 / 已过期 / 已取消
 // 超时未支付或主动取消、退款都归为「已取消」；已支付但预约时段结束仍未核销归为「已过期」
 function orderStatus(b) {
+  // 退款受理中但微信尚未确认：优先显示退款中，避免用户误以为预约仍有效
+  if (b.refundPending && !b.refunded) return { text: '退款中', cls: 'refunding' };
   if (b.canceled || b.refunded) {
     if (b.payStatus === 'paid' && b.checkInPhase === 'expired' && !b.refunded) {
       return { text: '已过期', cls: 'expired' };
@@ -230,6 +232,14 @@ Page({
     if (!booking) return;
     if (booking.displayStatus !== 'booked') {
       wx.showToast({ title: '该预约不在可核销状态', icon: 'none' });
+      return;
+    }
+    if (booking.refundPending) {
+      wx.showToast({ title: '退款处理中，凭证已失效', icon: 'none' });
+      return;
+    }
+    if (booking.refunded) {
+      wx.showToast({ title: '该订单已退款，凭证已失效', icon: 'none' });
       return;
     }
     if (booking.payStatus === 'unpaid') {
