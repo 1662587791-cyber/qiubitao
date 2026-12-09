@@ -5,8 +5,7 @@
     <button class="contact-btn" open-type="contact" session-from="flash-event-booking">
       在线客服咨询
     </button>
-    <button class="btn-ghost phone-btn" bindtap="callPhone">电话客服 {{servicePhone}}</button>
-    <text class="contact-tip">在线客服需小程序绑定微信客服后可用；演示环境请使用电话客服。</text>
+    <text class="contact-tip">如在线客服暂不可用，请稍后重试。我们仅提供在线客服服务。</text>
   </view>
 
   <view class="card faq-card" wx:for="{{faqs}}" wx:key="q">

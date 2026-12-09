@@ -32,10 +32,6 @@
   line-height: 88rpx;
 }
 
-.phone-btn {
-  margin-top: 24rpx;
-}
-
 .contact-tip {
   display: block;
   margin-top: 24rpx;

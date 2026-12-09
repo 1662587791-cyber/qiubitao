@@ -1,0 +1,55 @@
+.doc-page {
+  padding: 32rpx 32rpx 80rpx;
+  box-sizing: border-box;
+}
+
+.doc-head {
+  padding: 8rpx 8rpx 32rpx;
+}
+
+.doc-title {
+  display: block;
+  font-size: 42rpx;
+  font-weight: 800;
+  color: #1f2329;
+  line-height: 1.4;
+}
+
+.doc-meta {
+  display: block;
+  margin-top: 10rpx;
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+.doc-card {
+  background: #ffffff;
+  border-radius: 20rpx;
+  padding: 28rpx;
+  margin-bottom: 20rpx;
+  box-shadow: 0 4rpx 20rpx rgba(31, 35, 41, 0.04);
+}
+
+.doc-h {
+  display: block;
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #B44C7D;
+  margin-top: 28rpx;
+  margin-bottom: 16rpx;
+  line-height: 1.5;
+}
+
+.doc-p {
+  display: block;
+  font-size: 27rpx;
+  color: #4b5563;
+  line-height: 1.85;
+  margin-bottom: 12rpx;
+  text-align: justify;
+}
+
+.doc-p:last-child {
+  margin-bottom: 0;
+}
+

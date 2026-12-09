@@ -1,4 +1,5 @@
 const store = require('../../utils/store');
+const privacy = require('../../utils/privacy');
 const qr = require('../../utils/qrcode');
 
 const pad2 = (n) => (n < 10 ? '0' + n : '' + n);
@@ -25,6 +26,8 @@ function windowTip(banner) {
 
 Page({
   data: {
+    refreshing: false,
+    showPrivacyConsent: false,
     bannerTitle: '',
     bookingWindowState: 'unlimited',
     bookingOpen: true,
@@ -46,6 +49,7 @@ Page({
     showRealname: false,
     realnameName: '',
     realnameId: '',
+    realnameAgreed: false,
     // 支付弹窗
     showPay: false,
     paying: false,
@@ -92,9 +96,9 @@ Page({
     const region = this.currentRegion();
     if (!region) {
       this.setData({ dates: [], dateFlags: [], dateIndex: 0, slots: [] });
-      return;
+      return Promise.resolve();
     }
-    store.getActivityDates(this.bannerId, region.id).then((dateRes) => {
+    return store.getActivityDates(this.bannerId, region.id).then((dateRes) => {
       const dates = dateRes.error ? [] : dateRes.data;
       // 过期日期（早于北京时间今天）：仍展示，但置灰不可选
       const dateFlags = dates.map((d) => d < store.todayStr());
@@ -115,9 +119,10 @@ Page({
     const date = this.data.dates[this.data.dateIndex];
     if (!region || !date) {
       this.setData({ slots: [], selectedSlotId: '', selectedSlot: null });
-      return;
+      return Promise.resolve();
     }
-    store.getSlotsByRegionDate(this.bannerId, region.id, date).then((slotRes) => {
+    // 余量（capacity - booked）始终来自服务端数据库，每次调用都重新拉取
+    return store.getSlotsByRegionDate(this.bannerId, region.id, date).then((slotRes) => {
       const slots = slotRes.error
         ? []
         : slotRes.data.map((s) => ({
@@ -215,9 +220,10 @@ Page({
     const region = this.currentRegion();
     if (!region) {
       this.setData({ packages: [], selectedPackage: null, selectedPackageId: '' });
-      return;
+      return Promise.resolve();
     }
-    store.getPackages(this.bannerId, region.id).then((res) => {
+    // 库存余量（quantity - sold）始终来自服务端数据库
+    return store.getPackages(this.bannerId, region.id).then((res) => {
       if (res.error) return;
       const built = this.buildPackages(res.data, keepSelection ? this.data.selectedPackageId : '', autoSelect);
       this.setData({
@@ -226,6 +232,28 @@ Page({
         selectedPackageId: built.selectedPackageId,
       });
     });
+  },
+
+  // 返回预约页时从数据库同步一次余量（首次进入由 onLoad 拉取，不重复请求）
+  onShow() {
+    if (this.bannerId && this._entered) {
+      this.refreshSlots();
+      this.refreshPackages();
+    }
+    this._entered = true;
+  },
+
+  // 内容区下拉刷新（与首页同款三点样式）：重新拉取时段余量与套餐库存，全部以数据库为准
+  onPullDownRefresh() {
+    if (this.data.refreshing) return;
+    this.setData({ refreshing: true });
+    if (!this.bannerId) {
+      this.setData({ refreshing: false });
+      return;
+    }
+    Promise.all([this.refreshSlots(), this.refreshPackages()])
+      .catch(() => {})
+      .then(() => this.setData({ refreshing: false }));
   },
 
   onPackageTap(e) {
@@ -280,7 +308,30 @@ Page({
       });
       return;
     }
-    this.setData({ showRealname: true });
+    // 身份证号属于敏感个人信息：必须先取得用户对协议与隐私政策的明示同意
+    privacy.withConsent(this, () => this.setData({ showRealname: true, realnameAgreed: false }));
+  },
+
+  // 授权弹窗回调（同意后继续打开实名弹窗，拒绝则不收集任何实名信息）
+  onPrivacyAgree() {
+    privacy.onAgree(this);
+  },
+
+  onPrivacyDisagree() {
+    privacy.onDisagree(this);
+  },
+
+  goAgreement() {
+    wx.navigateTo({ url: '/pages/agreement/agreement' });
+  },
+
+  goPrivacy() {
+    wx.navigateTo({ url: '/pages/privacy/privacy' });
+  },
+
+  // 实名弹窗底部的协议勾选框
+  onRealnameAgreeToggle() {
+    this.setData({ realnameAgreed: !this.data.realnameAgreed });
   },
 
   closeRealname() {
@@ -297,6 +348,14 @@ Page({
 
   // 实名提交：校验姓名与身份证，满 18 周岁才可预约
   onRealnameConfirm() {
+    if (!privacy.hasConsent()) {
+      wx.showToast({ title: '请先同意用户协议与隐私政策', icon: 'none' });
+      return;
+    }
+    if (!this.data.realnameAgreed) {
+      wx.showToast({ title: '请先勾选同意用户协议与隐私政策', icon: 'none' });
+      return;
+    }
     const name = this.data.realnameName.trim();
     const idRaw = this.data.realnameId.trim();
     if (!name) {
@@ -331,6 +390,11 @@ Page({
   // 支付确认：创建订单后统一调起 wx.requestPayment；历史已支付订单直接出票
   onPayConfirm() {
     if (this.data.paying) return;
+    if (!privacy.hasConsent()) {
+      this.setData({ showPay: false });
+      wx.showToast({ title: '授权已撤回，请重新同意后再预约', icon: 'none' });
+      return;
+    }
     const user = store.getUser();
     const slot = this.data.selectedSlot;
     const region = this.currentRegion();
@@ -372,7 +436,7 @@ Page({
   startWechatPay(bk) {
     const user = store.getUser();
     wx.showLoading({ title: '发起支付', mask: true });
-    store.createPayment(bk.id, user.uid).then((payRes) => {
+    store.createPayment(bk.id).then((payRes) => {
       wx.hideLoading();
       if (payRes.error) {
         wx.showModal({
@@ -408,7 +472,7 @@ Page({
   waitForPaid(bookingId, attempt) {
     const n = attempt || 0;
     const user = store.getUser();
-    store.getPayStatus(bookingId, user ? user.uid : '').then((res) => {
+    store.getPayStatus(bookingId).then((res) => {
       if (!res.error && res.data.payStatus === 'paid') {
         if (this.data.successBooking && this.data.successBooking.id === bookingId) {
           this.setData({ showSuccess: true }, () => this.drawSuccessQr());

@@ -88,7 +88,7 @@ Page({
       });
       return;
     }
-    store.getBookingsByUser(user.uid).then((bookingRes) => {
+    store.getBookingsByUser().then((bookingRes) => {
       const bookings = bookingRes.error ? [] : bookingRes.data;
       const counts = { all: bookings.length, unpaid: 0, booked: 0 };
       for (const b of bookings) {
@@ -105,7 +105,7 @@ Page({
         displayUid: user && user.uid ? 'UID：' + user.uid : '登录后显示 UID',
       });
       // 查询服务端管理员标识：被管理端设为管理员的用户，展示「扫码核销」入口
-      store.getRemoteUser(user.uid).then((res) => {
+      store.getRemoteUser().then((res) => {
         if (!res.error) {
           // 头像/昵称以服务端数据库为准：本地缓存可能是旧的临时路径或空值
           const remoteAvatar = resolveAvatar(res.data.avatar);
@@ -147,6 +147,10 @@ Page({
       editNickname: this.data.user.nickname || '',
       editAvatar: resolveAvatar(this.data.user.avatar),
     });
+  },
+
+  goAbout() {
+    wx.navigateTo({ url: '/pages/about/about' });
   },
 
   // 微信一键登录：wx.login → 后端 code2Session 换 openid 作为稳定账号（同一微信号跨设备数据互通）

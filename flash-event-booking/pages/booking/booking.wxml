@@ -1,3 +1,13 @@
+<!-- 内容滚动区：与首页同款三点下拉刷新 -->
+<scroll-view
+  class="booking-scroll"
+  scroll-y
+  enhanced
+  show-scrollbar="{{false}}"
+  refresher-enabled
+  refresher-triggered="{{refreshing}}"
+  bindrefresherrefresh="onPullDownRefresh"
+>
 <view class="page">
   <view class="event-head">
     <view class="event-head-row">
@@ -82,17 +92,20 @@
     </view>
     <view class="empty" wx:if="{{slots.length === 0}}">该日期暂无可约时间段</view>
   </view>
+</view>
+</scroll-view>
 
-  <view class="footer-bar">
-    <button class="btn-primary footer-btn" bindtap="onBookTap">立即预约</button>
-  </view>
+<!-- 底部固定预约按钮与弹窗放在滚动区外，避免 fixed 定位受 scroll-view 影响 -->
+<view class="footer-bar">
+  <button class="btn-primary footer-btn" bindtap="onBookTap">立即预约</button>
+</view>
 
   <!-- 实名信息弹窗 -->
   <view class="mask" wx:if="{{showRealname}}" catchtap="closeRealname">
     <view class="popup" catchtap="noop">
       <text class="popup-title realname-title">实名信息登记</text>
       <view class="realname-notice">
-        <text>根据活动安全管理要求，预约需完成实名登记。本活动仅限年满 18 周岁人士预约，请如实填写姓名与本人身份证号，到场核销时需出示原件核对。</text>
+        <text>根据活动安全管理要求，预约需完成实名登记。本活动仅限年满 18 周岁人士预约，请如实填写姓名与本人身份证号，仅用于实名核验、年龄校验与到场核对。</text>
       </view>
       <view class="form-item">
         <text class="form-label">姓名</text>
@@ -101,6 +114,10 @@
       <view class="form-item">
         <text class="form-label">身份证号</text>
         <input class="form-input" placeholder="请输入 18 位身份证号" value="{{realnameId}}" bindinput="onIdInput" />
+      </view>
+      <view class="realname-agree-row" bindtap="onRealnameAgreeToggle">
+        <view class="agree-checkbox {{realnameAgreed ? 'agree-checkbox-on' : ''}}">{{realnameAgreed ? '✓' : ''}}</view>
+        <text class="realname-agree">提交即表示您已阅读并同意<text class="inline-link" catchtap="goAgreement">《用户服务协议》</text>与<text class="inline-link" catchtap="goPrivacy">《隐私政策》</text></text>
       </view>
       <button class="btn-primary realname-confirm" bindtap="onRealnameConfirm">确认信息</button>
     </view>
@@ -142,4 +159,10 @@
       <text class="qr-tip">请在预约时段内到场扫码核销，提前或超时不予通过。如需退款请在开始前 24 小时以上自助取消</text>
     </view>
   </view>
-</view>
+
+<!-- 未同意协议时拦截实名信息收集；同意后自动继续打开实名弹窗 -->
+<privacy-consent
+  wx:if="{{showPrivacyConsent}}"
+  bind:agree="onPrivacyAgree"
+  bind:disagree="onPrivacyDisagree"
+/>

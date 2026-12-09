@@ -1,6 +1,6 @@
-// 清空业务数据（一次性维护脚本）：保留 meta 管理员账号与 is_admin=1 的管理员用户
+// 清空业务数据（一次性维护脚本，V1.0 SQL 版）：保留 meta 管理员账号与 is_admin=1 的管理员用户
 // 运行前自动备份全量数据到 server/backup/data-backup-<时间戳>.json
-// 用法：cd server && ALLOW_EMPTY_MYSQL_OVERWRITE=1 node scripts/clear-data.js
+// 用法：cd server && node scripts/clear-data.js
 const fs = require('fs');
 const path = require('path');
 const db = require('../lib/db');
@@ -13,7 +13,7 @@ async function run() {
   const state = await db.loadState();
   if (!state) throw new Error('读取数据库失败，未执行清空');
 
-  // 1) 全量备份
+  // 1) 全量备份（JSON，供人工留档；身份证为密文，不含明文）
   const dir = path.join(__dirname, '..', 'backup');
   fs.mkdirSync(dir, { recursive: true });
   const p = (n) => (n < 10 ? '0' + n : '' + n);
@@ -31,16 +31,17 @@ async function run() {
     addresses: (state.addresses || []).length,
   }));
 
-  // 2) 构造清空后的状态：仅保留 meta 与管理员用户
-  const cleared = {
-    meta: state.meta,
-    users: (state.users || []).filter((u) => u.isAdmin),
-    banners: [],
-    bookings: [],
-    pastEvents: [],
-    addresses: [],
-  };
-  await db.saveState(cleared);
+  // 2) SQL 清空：保留 meta 与管理员用户；时段/套餐计数归零
+  await db.exec('DELETE FROM bookings');
+  await db.exec('DELETE FROM payment_events');
+  await db.exec('DELETE FROM user_tokens');
+  await db.exec('DELETE FROM addresses');
+  await db.exec('DELETE FROM slots');
+  await db.exec('DELETE FROM packages');
+  await db.exec('DELETE FROM regions');
+  await db.exec('DELETE FROM banners');
+  await db.exec('DELETE FROM past_events');
+  await db.exec('DELETE FROM users WHERE is_admin = 0');
   console.log('已清空业务数据：活动/时段/套餐/预约/普通用户/地址/往期活动 全部删除，管理员账号与管理员用户已保留');
   await db.close();
 }

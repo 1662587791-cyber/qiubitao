@@ -80,7 +80,7 @@ Page({
       this.setData({ user: null, loaded: true, counts: { all: 0, unpaid: 0, booked: 0 }, filteredBookings: [] });
       return;
     }
-    store.getBookingsByUser(user.uid).then((bookingRes) => {
+    store.getBookingsByUser().then((bookingRes) => {
       const bookings = bookingRes.error ? [] : bookingRes.data;
       const counts = { all: 0, unpaid: 0, booked: 0 };
       // canCancel：未支付订单随时可取消；已支付订单开始前 24 小时以上才展示「取消预约」按钮（服务端再做最终校验）
@@ -181,7 +181,7 @@ Page({
     const user = this.data.user;
     if (!user || !id) return;
     wx.showLoading({ title: '处理中' });
-    store.cancelBooking(id, user.uid).then((res) => {
+    store.cancelBooking(id).then((res) => {
       wx.hideLoading();
       if (res.error) {
         wx.showToast({ title: res.error.message, icon: 'none' });
@@ -198,7 +198,7 @@ Page({
     const user = this.data.user;
     if (!user || !id) return;
     wx.showLoading({ title: '发起支付', mask: true });
-    store.createPayment(id, user.uid).then((res) => {
+    store.createPayment(id).then((res) => {
       wx.hideLoading();
       if (res.error) {
         wx.showToast({ title: res.error.message, icon: 'none' });

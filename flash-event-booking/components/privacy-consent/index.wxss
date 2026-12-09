@@ -1,0 +1,138 @@
+.pc-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(15, 18, 25, 0.6);
+  z-index: 1000;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.pc-popup {
+  width: 100%;
+  background: #ffffff;
+  border-radius: 32rpx 32rpx 0 0;
+  padding: 36rpx 36rpx calc(36rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  animation: pc-slide-up 0.25s ease-out;
+}
+
+@keyframes pc-slide-up {
+  from { transform: translateY(40rpx); opacity: 0.6; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.pc-title {
+  display: block;
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #1f2329;
+  text-align: center;
+  line-height: 1.4;
+}
+
+.pc-notice {
+  margin-top: 24rpx;
+}
+
+.pc-notice text {
+  display: block;
+  font-size: 26rpx;
+  color: #6b7280;
+  line-height: 1.75;
+  margin-bottom: 8rpx;
+}
+
+.pc-links {
+  margin-top: 16rpx;
+  background: #f7f8fa;
+  border-radius: 16rpx;
+  padding: 8rpx 20rpx;
+}
+
+.pc-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18rpx 0;
+}
+
+.pc-link-row + .pc-link-row {
+  border-top: 2rpx solid #eceef1;
+}
+
+.pc-link {
+  font-size: 28rpx;
+  color: #B44C7D;
+  font-weight: 600;
+}
+
+.pc-arrow {
+  font-size: 24rpx;
+  color: #9aa0a6;
+}
+
+.pc-check-row {
+  display: flex;
+  align-items: flex-start;
+  margin-top: 24rpx;
+}
+
+.pc-checkbox {
+  width: 36rpx;
+  height: 36rpx;
+  border: 2rpx solid #c9cdd4;
+  border-radius: 8rpx;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26rpx;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.pc-checkbox-on {
+  background: #B44C7D;
+  border-color: #B44C7D;
+}
+
+.pc-check-label {
+  margin-left: 14rpx;
+  font-size: 25rpx;
+  color: #4b5563;
+  line-height: 1.55;
+}
+
+.pc-actions {
+  display: flex;
+  margin-top: 28rpx;
+}
+
+.pc-btn + .pc-btn {
+  margin-left: 20rpx;
+}
+
+.pc-btn {
+  flex: 1;
+  height: 88rpx;
+  border-radius: 44rpx;
+  font-size: 30rpx;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pc-btn-ghost {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.pc-btn-primary {
+  background: #B44C7D;
+  color: #ffffff;
+}

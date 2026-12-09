@@ -1,128 +1,67 @@
-// 数据库清理（有备份，可恢复）：执行前必须先运行 scripts/backup-mysql.js。
+// 数据库清理（V1.0 SQL 版，有备份，可恢复）：执行前建议先运行 scripts/backup-mysql.js。
 // 步骤：
-// 1) 删除孤儿订单：activity_id 不在 banners 表（活动已删除的测试残留）、
-//    或 uid 不在 users 表（测试用户已被删除）；
-// 2) 同用户同活动同地区同日期同时段的未取消重复订单只保留最早一笔（正常清理后应为 0）；
-// 3) 从剩余有效订单重算各时段 booked / 各套餐 sold 计数，保证名额一致；
-// 4) 删除已废弃的表：notice（全局须知）、checkin_seq（旧核销码序列表）。
+// 1) 删除孤儿订单：activity_id 不在 banners 表、或 uid 不在 users 表（0 视为游客残留）；
+// 2) 同一 dup_key（身份+地区+日期+时段）未取消重复订单只保留最早一笔；
+// 3) 从剩余未取消订单重算各时段 booked / 各套餐 sold 计数，保证名额一致；
+// 4) 删除已废弃的表：notice（全局须知）、checkin_seq、uid_seq（旧序列表）。
 // 用法：cd server && node scripts/db-clean.js
-const fs = require('fs');
-const path = require('path');
+const db = require('../lib/db');
 
 async function main() {
-  const db = require('../lib/db');
-  const store = require('../lib/store');
-  const mysql = require('mysql2/promise');
-  const fileCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8')).mysql || {};
-
   await db.init();
-  const state = await db.loadState();
-
-  const bannerIds = new Set(state.banners.map((b) => b.id));
-  const userIds = new Set(state.users.map((u) => u.uid));
-
-  const before = state.bookings.length;
 
   // ---------- 1. 孤儿订单 ----------
-  const orphanAct = state.bookings.filter((bk) => !bannerIds.has(bk.activityId));
-  const orphanUser = state.bookings.filter(
-    (bk) => bannerIds.has(bk.activityId) && bk.uid && !userIds.has(bk.uid)
+  const orphan = await db.query(
+    `SELECT bk.id FROM bookings bk
+     LEFT JOIN banners b ON b.id = bk.activity_id
+     LEFT JOIN users u ON u.uid = bk.uid
+     WHERE b.id IS NULL OR (bk.uid > 0 AND u.uid IS NULL)`
   );
-  const orphanIds = new Set([...orphanAct, ...orphanUser].map((bk) => bk.id));
-  state.bookings = state.bookings.filter((bk) => !orphanIds.has(bk.id));
-  console.log('[1] 删除孤儿订单 ' + orphanIds.size + ' 笔（活动不存在 ' + orphanAct.length +
-    '，用户不存在 ' + orphanUser.length + '）');
+  for (const r of orphan) await db.exec('DELETE FROM bookings WHERE id = ?', [r.id]);
+  console.log('[1] 删除孤儿订单 ' + orphan.length + ' 笔');
 
-  // ---------- 2. 重复订单：同用户·同活动·同地区·同日期·同时段，未取消只留最早 ----------
-  const seen = new Map(); // key -> 最早已存在的那笔
-  const dupRemoved = [];
-  const kept = [];
-  state.bookings
-    .slice()
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
-    .forEach((bk) => {
-      if (bk.canceled || bk.refunded) { kept.push(bk); return; } // 历史/退款单不参与判重
-      const key = [bk.uid, bk.activityId, bk.regionId, bk.date, bk.slotId].join('|');
-      if (seen.has(key)) {
-        dupRemoved.push(bk);
-      } else {
-        seen.set(key, bk);
-        kept.push(bk);
-      }
-    });
-  state.bookings = kept;
-  console.log('[2] 删除重复订单 ' + dupRemoved.length + ' 笔' +
-    (dupRemoved.length ? '：' + dupRemoved.map((b) => b.id).join(', ') : ''));
-
-  // ---------- 3. 重算名额计数：有效订单 = 未取消且未退款 ----------
-  let fixedSlots = 0;
-  let fixedPkgs = 0;
-  for (const banner of state.banners) {
-    for (const slot of banner.slots || []) {
-      const real = state.bookings.filter(
-        (bk) => bk.slotId === slot.id && !bk.canceled && !bk.refunded
-      ).length;
-      if ((slot.booked || 0) !== real) {
-        console.log('    时段计数修正 ' + slot.id + ': ' + (slot.booked || 0) + ' -> ' + real);
-        slot.booked = real;
-        fixedSlots++;
-      }
-    }
-    for (const pkg of banner.packages || []) {
-      const real = state.bookings.filter(
-        (bk) => bk.packageId === pkg.id && !bk.canceled && !bk.refunded
-      ).length;
-      if ((pkg.sold || 0) !== real) {
-        console.log('    套餐销量修正 ' + pkg.id + '(' + pkg.name + '): ' + (pkg.sold || 0) + ' -> ' + real);
-        pkg.sold = real;
-        fixedPkgs++;
-      }
-    }
-  }
-  console.log('[3] 计数修正：时段 ' + fixedSlots + ' 个，套餐 ' + fixedPkgs + ' 个');
-
-  // ---------- 4. 写回业务数据 ----------
-  await db.saveState(state);
-  console.log('[4] 业务数据已写回：订单 ' + before + ' -> ' + state.bookings.length +
-    '，用户 ' + state.users.length + '，活动 ' + state.banners.length);
-
-  // ---------- 5. 删除废弃表 ----------
-  const conn = await mysql.createConnection({
-    host: fileCfg.host, port: Number(fileCfg.port || 3306),
-    user: fileCfg.user, password: fileCfg.password, database: fileCfg.database,
-  });
-  const [tables] = await conn.query('SHOW TABLES');
-  const names = tables.map((r) => Object.values(r)[0]);
-  for (const t of ['notice', 'checkin_seq', 'uid_seq']) {
-    if (names.includes(t)) {
-      await conn.query('DROP TABLE `' + t + '`');
-      console.log('[5] 已删除废弃表 ' + t);
-    } else {
-      console.log('[5] 表 ' + t + ' 不存在，跳过');
-    }
-  }
-
-  // ---------- 6. 删除无用测试用户：非管理员、名下已无任何订单、昵称含测试/验证标记 ----------
-  const idleTestUsers = state.users.filter(
-    (u) => !u.isAdmin &&
-      !state.bookings.some((bk) => Number(bk.uid) === Number(u.uid)) &&
-      /测试|验证|e2e/.test(u.nickname || '')
-  );
-  if (idleTestUsers.length) {
-    const ids = idleTestUsers.map((u) => u.uid);
-    await conn.query('DELETE FROM users WHERE uid IN (?)', [ids]);
-    console.log('[6] 已删除无用测试用户 ' + idleTestUsers.length + ' 个：' +
-      idleTestUsers.map((u) => u.nickname + '(uid=' + u.uid + ')').join('、'));
+  // ---------- 2. 重复订单：同一 dup_key 未取消只留最早 ----------
+  if (await tableExists('bookings', 'dup_key')) {
+    const dups = await db.query(
+      `SELECT bk.id FROM bookings bk
+       JOIN (SELECT dup_key, MIN(created_at) AS first_at FROM bookings
+             WHERE dup_key IS NOT NULL AND canceled = 0 GROUP BY dup_key HAVING COUNT(*) > 1) d
+         ON bk.dup_key = d.dup_key
+       WHERE bk.canceled = 0 AND (bk.created_at > d.first_at OR (bk.created_at = d.first_at AND bk.id > (
+         SELECT MIN(id) FROM bookings WHERE dup_key = d.dup_key AND canceled = 0)))`
+    );
+    for (const r of dups) await db.exec('DELETE FROM bookings WHERE id = ?', [r.id]);
+    console.log('[2] 删除重复未取消订单 ' + dups.length + ' 笔');
   } else {
-    console.log('[6] 无待删除的测试用户');
+    console.log('[2] bookings 无 dup_key 列，跳过（旧库请先执行 V1.0 迁移）');
   }
 
-  await conn.end();
+  // ---------- 3. 重算时段 booked / 套餐 sold ----------
+  await db.exec(
+    `UPDATE slots s SET booked = (
+       SELECT COUNT(*) FROM bookings bk WHERE bk.slot_id = s.id AND bk.canceled = 0)`
+  );
+  await db.exec(
+    `UPDATE packages p SET sold = (
+       SELECT COUNT(*) FROM bookings bk WHERE bk.package_id = p.id AND bk.canceled = 0)`
+  );
+  console.log('[3] 已按未取消订单重算全部时段 booked 与套餐 sold');
+
+  // ---------- 4. 删除废弃表 ----------
+  for (const t of ['notice', 'checkin_seq', 'uid_seq']) {
+    await db.exec('DROP TABLE IF EXISTS `' + t + '`');
+  }
+  console.log('[4] 已删除废弃表 notice / checkin_seq / uid_seq');
+
   await db.close();
-  console.log('清理完成（备份文件见 server/backups/）');
 }
 
-main().catch((e) => {
-  console.error('[db-clean] 失败：' + e.message);
-  process.exit(1);
-});
+async function tableExists(table, column) {
+  const rows = await db.query(
+    'SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+    [table, column]
+  );
+  return Number(rows[0].n) > 0;
+}
+
+main().catch((e) => { console.error('[FAIL] ' + e.message); process.exit(1); });

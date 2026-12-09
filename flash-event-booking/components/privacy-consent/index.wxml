@@ -1,0 +1,31 @@
+<view class="pc-mask" catchtap="onDisagree">
+  <view class="pc-popup" catchtap="noop">
+    <text class="pc-title">用户服务协议与隐私政策</text>
+
+    <view class="pc-notice">
+      <text>为向您提供活动预约、实名核验、订单与核销服务，我们需要在您同意后收集和使用必要信息（包括微信账号标识、昵称头像、姓名、身份证号、联系方式及地址等）。</text>
+      <text>请阅读并同意以下协议后继续使用本小程序：</text>
+    </view>
+
+    <view class="pc-links">
+      <view class="pc-link-row" bindtap="goAgreement">
+        <text class="pc-link">《用户服务协议》</text>
+        <text class="pc-arrow">查看 ›</text>
+      </view>
+      <view class="pc-link-row" bindtap="goPrivacy">
+        <text class="pc-link">《隐私政策》</text>
+        <text class="pc-arrow">查看 ›</text>
+      </view>
+    </view>
+
+    <view class="pc-check-row" bindtap="toggleCheck">
+      <view class="pc-checkbox {{checked ? 'pc-checkbox-on' : ''}}">{{checked ? '✓' : ''}}</view>
+      <text class="pc-check-label">我已阅读并同意上述协议，同意按隐私政策处理我的个人信息</text>
+    </view>
+
+    <view class="pc-actions">
+      <view class="pc-btn pc-btn-ghost" bindtap="onDisagree">暂不使用</view>
+      <view class="pc-btn pc-btn-primary" bindtap="onAgree">同意并继续</view>
+    </view>
+  </view>
+</view>

@@ -1,4 +1,6 @@
 {
   "navigationBarTitleText": "预约活动",
-  "usingComponents": {}
+  "usingComponents": {
+    "privacy-consent": "/components/privacy-consent/index"
+  }
 }

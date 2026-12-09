@@ -57,6 +57,10 @@
       <text class="menu-text">地址管理</text>
       <text class="menu-arrow">›</text>
     </navigator>
+    <view class="menu-item" bindtap="goAbout">
+      <text class="menu-text">关于我们</text>
+      <text class="menu-arrow">›</text>
+    </view>
   </view>
 
   <!-- 编辑资料弹窗：仅在用户主动修改时才更新昵称与头像 -->
@@ -78,4 +82,6 @@
       <button class="btn-primary edit-confirm" bindtap="onEditConfirm">保存</button>
     </view>
   </view>
+
 </view>
+

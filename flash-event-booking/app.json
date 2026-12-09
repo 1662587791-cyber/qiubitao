@@ -8,11 +8,14 @@
     "pages/address/address",
     "pages/service/service",
     "pages/notice/notice",
+    "pages/agreement/agreement",
+    "pages/privacy/privacy",
+    "pages/about/about",
     "pages/admin/admin",
     "pages/verify/verify"
   ],
   "window": {
-    "navigationBarTitleText": "快闪活动预约",
+    "navigationBarTitleText": "Chowopid丘比桃",
     "navigationBarBackgroundColor": "#ffffff",
     "navigationBarTextStyle": "black",
     "backgroundColor": "#ffffff",

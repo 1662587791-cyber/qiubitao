@@ -1,0 +1,26 @@
+.page {
+  padding: 32rpx 32rpx 60rpx;
+  box-sizing: border-box;
+}
+
+.policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 28rpx 0;
+  border-top: 2rpx solid #f0f1f2;
+}
+
+.policy-row:first-of-type {
+  border-top: 0;
+}
+
+.policy-name {
+  font-size: 30rpx;
+  color: #1f2329;
+}
+
+.policy-arrow {
+  font-size: 32rpx;
+  color: #9aa0a6;
+}

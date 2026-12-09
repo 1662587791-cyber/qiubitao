@@ -15,6 +15,7 @@ const LAN_BASES = [
 const BASE_STORAGE_KEY = 'fe_api_base_v2';
 const BASE_MANUAL_KEY = 'fe_api_base_manual_v1'; // 用户手动指定地址时，优先于模拟器默认值
 const LOCAL_USER_KEY = 'fe_local_user_v1';
+const AUTH_TOKEN_KEY = 'fe_auth_token_v1'; // 服务端用户令牌（V1.0：uid 由服务端令牌认证，不再信任客户端传参）
 
 function normalizeBase(u) {
   return String(u || '').replace(/\/+$/, '');
@@ -91,12 +92,21 @@ function setApiBase(url) {
 }
 
 function rawRequest(base, method, path, body, timeout) {
+  // 用户令牌（V1.0）：所有请求自动携带 Authorization；服务端据此识别身份
+  let authHeader = '';
+  try {
+    const token = wx.getStorageSync(AUTH_TOKEN_KEY);
+    if (token) authHeader = 'Bearer ' + token;
+  } catch (e) {}
   return new Promise((resolve) => {
     wx.request({
       url: base + path,
       method,
       data: body || {},
-      header: { 'Content-Type': 'application/json' },
+      header: Object.assign(
+        { 'Content-Type': 'application/json' },
+        authHeader ? { Authorization: authHeader } : {}
+      ),
       timeout: timeout || 8000,
       success: (res) => {
         if (res.statusCode >= 200 && res.statusCode < 300 && res.data && typeof res.data === 'object') {
@@ -252,7 +262,7 @@ function isValidChineseName(name) {
 }
 
 // ---------- 本地用户身份 ----------
-// UID 是唯一用户主键（8 位数字）；兼容读取旧版本缓存（只有 userId 的账号会在 wx.login 后补号）
+// UID 是唯一用户主键（8 位数字）；令牌由服务端签发并校验，uid 只能来自令牌（V1.0）
 function getLocalUser() {
   try {
     const u = wx.getStorageSync(LOCAL_USER_KEY);
@@ -268,12 +278,40 @@ function setLocalUser(user) {
   return user;
 }
 
+// 服务端令牌存取
+function getAuthToken() {
+  try {
+    return wx.getStorageSync(AUTH_TOKEN_KEY) || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function setAuthToken(token) {
+  try {
+    if (token) wx.setStorageSync(AUTH_TOKEN_KEY, token);
+    else wx.removeStorageSync(AUTH_TOKEN_KEY);
+  } catch (e) {}
+  return token;
+}
+
 function getUser() {
   return getLocalUser();
 }
 
-// 微信登录：wx.login 拿 code → 后端换 openid → 绑定 UID（同一微信号跨设备数据互通）
-// 未配置 AppSecret 时后端返回 NO_SECRET，调用方降级为本地账号，保证可用
+// 游客登录（未配置 AppSecret 时的服务端账号模式）：独立账号 + 令牌
+function guestLogin() {
+  return request('POST', '/api/auth/guest', {}).then((res) => {
+    if (res.error) return res;
+    const saved = res.data && res.data.avatar ? Object.assign({}, res.data, { avatar: toAbsUrl(res.data.avatar) }) : res.data;
+    setAuthToken(saved.token || '');
+    setLocalUser(saved);
+    return { data: saved, error: null };
+  });
+}
+
+// 微信登录：wx.login 拿 code → 后端换 openid → 绑定 UID → 签发令牌
+// 后端未配置 AppSecret 时（NO_SECRET），降级为服务端游客账号，保证可用
 function wxLogin() {
   return new Promise((resolve) => {
     wx.login({
@@ -287,8 +325,12 @@ function wxLogin() {
           avatar: local && local.avatar ? local.avatar : undefined,
           migrateUid: local && local.uid ? local.uid : undefined,
         }).then((res) => {
-          if (res.error) return resolve(res);
+          if (res.error) {
+            // AppSecret 未配置等场景：降级为服务端游客账号
+            return guestLogin().then((g) => resolve(g.error ? res : g));
+          }
           const saved = res.data && res.data.avatar ? Object.assign({}, res.data, { avatar: toAbsUrl(res.data.avatar) }) : res.data;
+          setAuthToken(saved.token || '');
           setLocalUser(saved);
           return resolve({ data: saved, error: null });
         });
@@ -298,24 +340,28 @@ function wxLogin() {
   });
 }
 
-// 一键登录 / 编辑资料：upsert 到服务端并回写本地
+// 编辑资料 / 一键登录：确保已有令牌（无令牌先登录），uid 由服务端从令牌解析
 function setUser(user) {
-  const local = getLocalUser();
-  return request('POST', '/api/user', {
-    uid: local ? local.uid : undefined,
-    nickname: user && typeof user.nickname === 'string' ? user.nickname : undefined,
-    avatar: user && typeof user.avatar === 'string' ? user.avatar : undefined,
-  }).then((res) => {
-    if (res.error) return res;
-    const saved = res.data && res.data.avatar ? Object.assign({}, res.data, { avatar: toAbsUrl(res.data.avatar) }) : res.data;
-    setLocalUser(saved);
-    return { data: saved, error: null };
-  });
+  const proceed = () =>
+    request('POST', '/api/user', {
+      nickname: user && typeof user.nickname === 'string' ? user.nickname : undefined,
+      avatar: user && typeof user.avatar === 'string' ? user.avatar : undefined,
+    }).then((res) => {
+      if (res.error) return res;
+      const saved = res.data && res.data.avatar ? Object.assign({}, res.data, { avatar: toAbsUrl(res.data.avatar) }) : res.data;
+      setLocalUser(saved);
+      return { data: saved, error: null };
+    });
+  if (!getAuthToken()) {
+    return wxLogin().then((res) => (res.error ? res : proceed()));
+  }
+  return proceed();
 }
 
 function logout() {
   try {
     wx.removeStorageSync(LOCAL_USER_KEY);
+    wx.removeStorageSync(AUTH_TOKEN_KEY);
   } catch (e) {}
   return Promise.resolve({ data: true, error: null });
 }
@@ -400,13 +446,14 @@ function createBooking(payload) {
   return request('POST', '/api/bookings', payload);
 }
 
-function getBookingsByUser(uid) {
-  return request('GET', '/api/bookings?uid=' + encodeURIComponent(uid));
+// 本人订单列表：服务端从令牌解析 uid（P0 数据隔离）
+function getBookingsByUser() {
+  return request('GET', '/api/bookings/mine');
 }
 
 // 取消预约：未支付随时可取消；已支付需开始前 24 小时以上（退款 + 核销码作废 + 释放资格）
-function cancelBooking(id, uid) {
-  return request('POST', '/api/bookings/' + encodeURIComponent(id) + '/cancel', { uid: uid });
+function cancelBooking(id) {
+  return request('POST', '/api/bookings/' + encodeURIComponent(id) + '/cancel', {});
 }
 
 // 微信订单中心跳转：按商户订单号查询脱敏订单详情
@@ -416,13 +463,13 @@ function getBookingByOutTradeNo(outTradeNo) {
 
 // ---------- 微信支付 ----------
 // 发起支付：返回 wx.requestPayment 所需参数（金额由服务端按订单计算，前端不传金额）
-function createPayment(bookingId, uid) {
-  return request('POST', '/api/bookings/' + encodeURIComponent(bookingId) + '/pay', { uid: uid });
+function createPayment(bookingId) {
+  return request('POST', '/api/bookings/' + encodeURIComponent(bookingId) + '/pay', {});
 }
 
 // 支付结果查询：服务端未收到通知时主动查微信订单并同步状态（支付成功以服务端为准）
-function getPayStatus(bookingId, uid) {
-  return request('GET', '/api/bookings/' + encodeURIComponent(bookingId) + '/pay-status?uid=' + encodeURIComponent(uid));
+function getPayStatus(bookingId) {
+  return request('GET', '/api/bookings/' + encodeURIComponent(bookingId) + '/pay-status');
 }
 
 // ---------- 往期活动 ----------
@@ -460,8 +507,8 @@ function getActivityNotice(bannerId) {
 
 // ---------- 管理员相关 ----------
 // 查询服务端用户资料（含 isAdmin 管理员标识，决定个人中心是否展示「扫码核销」入口）
-function getRemoteUser(uid) {
-  return request('GET', '/api/user?uid=' + encodeURIComponent(uid));
+function getRemoteUser() {
+  return request('GET', '/api/user');
 }
 
 // 管理员扫码核销：code 为用户二维码内容（FEB|预约号|校验值）

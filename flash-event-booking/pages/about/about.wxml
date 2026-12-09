@@ -1,0 +1,12 @@
+<view class="page">
+  <view class="card">
+    <view class="policy-row" bindtap="goAgreement">
+      <text class="policy-name">用户服务协议</text>
+      <text class="policy-arrow">›</text>
+    </view>
+    <view class="policy-row" bindtap="goPrivacy">
+      <text class="policy-name">隐私政策</text>
+      <text class="policy-arrow">›</text>
+    </view>
+  </view>
+</view>

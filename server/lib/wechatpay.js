@@ -27,8 +27,36 @@ let privateKeyPem = '';
 let platformCerts = new Map(); // serial_no -> pem（内存缓存；序列号未命中时自动刷新）
 
 // ---------- 配置加载 ----------
+// 测试模式（WXPAY_MOCK=1）：本地/回归测试使用内存 mock 配置与随机生成的商户私钥，
+// 所有接口走 _setApiRequestImpl 注入的模拟实现，绝不访问真实微信支付。
+// 生产环境严禁设置该环境变量（上线检查清单已包含此项）。
+let mockKeypair = null;
+function mockEnabled() {
+  return process.env.WXPAY_MOCK === '1';
+}
+function mockConfig() {
+  if (!mockKeypair) {
+    mockKeypair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  }
+  return {
+    mchid: 'MOCK1900000000',
+    appid: 'wx-mock-appid',
+    serial_no: 'MOCK_SERIAL',
+    api_v3_key: 'MockApiV3Key0123456789abcdef0123', // 32 字节，测试脚本可直接用于构造回调报文
+    private_key_path: '',
+    notify_url: 'https://mock.local/notify',
+  };
+}
+
 function loadConfig() {
-  if (config !== null) return config;
+  if (mockEnabled()) {
+    if (config === null || config === false) {
+      config = mockConfig();
+      privateKeyPem = mockKeypair.privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+      console.log('[wxpay] ⚠️ WXPAY_MOCK=1 测试模式：所有支付接口为本地 mock，不会访问真实微信支付');
+    }
+    return config;
+  }
   const candidates = [process.env.WXPAY_CONFIG_PATH, DEFAULT_CONFIG_PATH, LOCAL_CONFIG_PATH].filter(Boolean);
   for (const file of candidates) {
     try {
@@ -155,8 +183,15 @@ async function refreshPlatformCerts() {
 }
 
 // 验证微信回调签名：headers 取 Wechatpay-* 四个头，rawBody 为原始请求报文
+// mock 模式：wechatpay-signature 头为 "MOCK" 即视为通过（配合测试构造回调报文）
 async function verifyNotifySignature(rawBody, headers) {
   if (!enabled()) return { error: { code: 'PAY_NOT_CONFIGURED', message: '微信支付未配置' } };
+  if (mockEnabled() && String(headers['wechatpay-signature'] || '') === 'MOCK') {
+    if (!headers['wechatpay-timestamp'] || !headers['wechatpay-nonce']) {
+      return { error: { code: 'BAD_SIGNATURE', message: '缺少微信支付签名头' } };
+    }
+    return { data: true, error: null };
+  }
   const timestamp = headers['wechatpay-timestamp'];
   const nonce = headers['wechatpay-nonce'];
   const signature = headers['wechatpay-signature'];
@@ -275,7 +310,36 @@ async function queryRefund(outRefundNo) {
 // ---------- 测试钩子（仅本地/回归测试使用）：可替换 API 请求实现以模拟微信侧 ----------
 let apiRequestImpl = apiRequest;
 function callApi(method, requestPath, bodyObj) {
+  if (mockEnabled()) return mockApiRequest(method, requestPath, bodyObj);
   return apiRequestImpl(method, requestPath, bodyObj);
+}
+
+// mock 模式下的微信支付接口模拟：jsapi 下单/查单/退款全部本地返回，绝不访问真实网络。
+// 退款固定返回 SUCCESS（本地测试语义）；查单返回 SUCCESS 但金额未知（Amount 校验自然跳过同步）。
+async function mockApiRequest(method, requestPath, bodyObj) {
+  if (requestPath.indexOf('/v3/pay/transactions/jsapi') >= 0) {
+    return { status: 200, headers: {}, data: { prepay_id: 'mock_prepay_' + Date.now() }, raw: '{}' };
+  }
+  if (requestPath.indexOf('/v3/pay/transactions/out-trade-no/') >= 0) {
+    return {
+      status: 200,
+      headers: {},
+      data: { trade_state: 'SUCCESS', transaction_id: 'mock_tx_' + Date.now(), amount: { total: undefined } },
+      raw: '{}',
+    };
+  }
+  if (requestPath.indexOf('/v3/refund/domestic/refunds') >= 0 && method === 'POST') {
+    return {
+      status: 200,
+      headers: {},
+      data: { status: 'SUCCESS', refund_id: 'mock_refund_' + Date.now(), out_refund_no: bodyObj && bodyObj.out_refund_no },
+      raw: '{}',
+    };
+  }
+  if (requestPath.indexOf('/v3/refund/domestic/refunds/') >= 0) {
+    return { status: 200, headers: {}, data: { status: 'SUCCESS', refund_id: 'mock_refund_query', amount: { refund: 0 } }, raw: '{}' };
+  }
+  return { status: 404, headers: {}, data: { code: 'MOCK_NOT_IMPLEMENTED', message: requestPath }, raw: '{}' };
 }
 function setApiRequestImpl(impl) { apiRequestImpl = impl; }
 // 供测试直接注入平台证书与配置
@@ -297,6 +361,9 @@ module.exports = {
   refreshPlatformCerts,
   decryptAesGcm,
   nonceStr,
+  // mock 模式常量（测试脚本构造回调报文用）
+  isMock: mockEnabled,
+  mockApiV3Key: () => (mockEnabled() ? mockConfig().api_v3_key : ''),
   // 测试钩子
   _apiRequest: () => apiRequestImpl,
   _setApiRequestImpl: (impl) => { apiRequestImpl = impl; },
